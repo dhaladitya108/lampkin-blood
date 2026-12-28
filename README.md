@@ -17,20 +17,33 @@ npm run speed
 
 ## How fast it is
 
-Measured on an Apple M5, middle of several runs. Smaller is faster.
+Blood opens and starts faster. Once you are playing, it is a tie.
+
+### Playing the whole game
+
+Both games ran locally on an Apple M5. Each number is the middle of 5 rounds, with a brand-new Chrome (no window, 1280 pixels wide) every round and the two games taking turns. The built-in computer player did the walking.
+
+| What | JavaScript | Blood | Better |
+| --- | --- | --- | --- |
+| Open the game, until the first picture | 941 ms | 717 ms | Blood, by 24% |
+| Press start, until the garden shows | 175 ms | 139 ms | Blood, by 21% |
+| Frames a second | 60 | 60 | Tie |
+| Frames a second, no speed limit | 314 | 316 | Tie |
+| Memory | 234 MB | 255 MB | JavaScript, but this varied a lot between rounds |
+| Download, gzipped code | 173 KB | 229 KB | JavaScript |
+
+It is a tie while playing because almost all the work is drawing, and both draw the same way.
+
+### Only the thinking part
+
+These have no picture. They come from `npm run speed`, and show the first run of each job in a fresh process.
 
 | Job | JavaScript | Blood |
 | --- | --- | --- |
-| Open the game | 878 ms | 628 ms |
-| Load a garden | 103 ms | 53 ms |
 | Paint the 3 textures | 750 ms | 423 ms |
 | Work out the lamp light | 54 ms | 25 ms |
 | Grow 60 mazes | 55 ms | 5.9 ms |
 | Play 12 minutes of rules | 347 ms | 193 ms |
-| Get one frame ready | 0.50 ms | 0.48 ms |
-| Download, gzipped code | 173 KB | 229 KB |
-
-Both play at a full 60 frames a second, because drawing is the big job and both draw the same way.
 
 ## What is where
 
