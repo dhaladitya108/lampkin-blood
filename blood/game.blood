@@ -1,0 +1,454 @@
+namespace lampkin
+
+pub const DROP: u8 = 1
+pub const FLARE: u8 = 2
+const CALM: f64 = 5.0
+const HUNT: f64 = 17.0
+
+/// Order matters: the page reads these by number.
+@derive(Copy, Eq)
+pub enum State { Title, Ready, Play, Lost, Won, Over }
+
+@derive(Copy, Eq)
+pub enum Mode { Well, Roam, Dazed, Home }
+
+/// Order matters: the page reads these by number.
+@derive(Copy, Eq)
+pub enum Kind { Garden, Ready, Go, Over, FlareEnd, AcornGone, Life, Acorn, Drop, Flare, AcornShown, Won, Rise, Catch, Lost }
+
+@derive(Copy)
+pub struct Event {
+    kind: Kind
+    x: f64 = 0.0
+    z: f64 = 0.0
+    points: i64 = 0
+}
+
+@derive(Copy)
+pub struct Hero {
+    x: i64
+    z: i64
+    dir: i64 = 1
+    want: i64 = -1
+    t: f64 = 0.0
+    moving: bool = false
+}
+
+@derive(Copy)
+pub struct Foe {
+    i: i64
+    x: i64
+    z: i64
+    dir: i64
+    wait: f64
+    t: f64 = 0.0
+    mode: Mode = .Well
+    goal: Tile = Tile { x: -1, z: -1 }
+    home: Tile = Tile { x: -1, z: -1 }
+    turn_back: bool = false
+}
+
+@derive(Copy)
+pub struct Acorn {
+    x: i64
+    z: i64
+    left: f64
+}
+
+pub struct Game {
+    state: State
+    auto_bend: bool = false
+    level: i64 = 1
+    score: i64 = 0
+    lives: i64 = 0
+    bonus_life: i64 = 5000
+    timer: f64 = 0.0
+    garden: Garden
+    rnd: Rnd
+    items: Vec<u8> = []
+    left: i64 = 0
+    total: i64 = 0
+    acorn: Option<Acorn> = .None
+    acorns_left: i64 = 2
+    hero: Hero
+    foes: Vec<Foe> = []
+    flare: f64 = 0.0
+    chain: i64 = 0
+    clock: f64 = 0.0
+    events: Vec<Event> = []
+}
+
+pub fn Game.new() -> Game {
+    let g = Game { state: .Title, garden: grow_garden(1), rnd: Rnd.new(0), hero: Hero { x: 0, z: 0 } }
+    g.load(1)
+    g
+}
+
+pub fn Game.start(mut g: Game) {
+    g.score = 0
+    g.lives = 3
+    g.bonus_life = 5000
+    g.load(1)
+    g.ready()
+}
+
+fn Game.emit(mut g: Game, kind: Kind) { g.events.push(Event { kind }) }
+
+pub fn Game.load(mut g: Game, level: i64) {
+    g.level = level
+    g.garden = grow_garden(level)
+    g.rnd = Rnd.new((level * 31 + 7).to_u32())
+    g.items = Vec.filled((g.garden.size * g.garden.size).to_u64(), 0)
+    for t in g.garden.drops { g.items[g.garden.at(t.x, t.z)] = DROP }
+    for t in g.garden.flares { g.items[g.garden.at(t.x, t.z)] = FLARE }
+    g.total = (g.garden.drops.len() + g.garden.flares.len()).to_i64()
+    g.left = g.total
+    g.acorn = .None
+    g.acorns_left = 2
+    g.place()
+    g.emit(.Garden)
+}
+
+fn Game.place(mut g: Game) {
+    let c = g.garden.centre
+    g.hero = Hero { x: g.garden.spawn.x, z: g.garden.spawn.z }
+    let gap: f64 = if g.level > 2 { 2.0 } else { 3.2 }
+    g.foes.clear()
+    for i: i64 in 0..4 {
+        g.foes.push(Foe { i, x: c + dx(i), z: c + dz(i), dir: i, wait: 0.6 + i.to_f64() * gap })
+    }
+    g.flare = 0.0
+    g.chain = 0
+    g.clock = 0.0
+}
+
+fn Game.ready(mut g: Game) {
+    g.state = .Ready
+    g.timer = 1.8
+    g.emit(.Ready)
+}
+
+fn Game.hunting(g: Game) -> bool { g.clock % (CALM + HUNT) > CALM }
+fn Game.flare_time(g: Game) -> f64 { high(3.0, 7.5 - g.level.to_f64() * 0.5) }
+pub fn Game.hero_speed(g: Game) -> f64 { low(5.2, 4.5 + g.level.to_f64() * 0.08) }
+pub fn Game.foe_speed(g: Game) -> f64 { low(4.9, 3.55 + g.level.to_f64() * 0.17) }
+
+pub fn Game.steer(mut g: Game, dir: i64) { g.hero.want = dir }
+pub fn Game.turn(mut g: Game, quarter: i64) { g.hero.want = (g.hero.dir + quarter + 4) % 4 }
+
+@inline
+pub fn Game.can(g: Game, x: i64, z: i64, d: i64) -> bool { g.garden.is_open(x + dx(d), z + dz(d)) }
+
+pub fn Hero.at(h: Hero) -> (f64, f64) {
+    (h.x.to_f64() + dx(h.dir).to_f64() * h.t, h.z.to_f64() + dz(h.dir).to_f64() * h.t)
+}
+
+pub fn Foe.at(f: Foe) -> (f64, f64) {
+    (f.x.to_f64() + dx(f.dir).to_f64() * f.t, f.z.to_f64() + dz(f.dir).to_f64() * f.t)
+}
+
+pub fn Game.update(mut g: Game, dt: f64) {
+    if g.state is .Ready | .Lost | .Won {
+        g.timer -= dt
+        if g.timer > 0.0 { return }
+        if g.state == .Ready {
+            g.state = .Play
+            g.emit(.Go)
+        } else if g.state == .Won {
+            g.load(g.level + 1)
+            g.ready()
+        } else if g.lives > 0 {
+            g.place()
+            g.ready()
+        } else {
+            g.state = .Over
+            g.emit(.Over)
+        }
+        return
+    }
+    if g.state != .Play { return }
+    g.clock += dt
+    if g.flare > 0.0 {
+        g.flare -= dt
+        if g.flare <= 0.0 {
+            g.chain = 0
+            for i in 0..g.foes.len() {
+                if g.foes[i].mode == .Dazed { g.foes[i].mode = .Roam }
+            }
+            g.emit(.FlareEnd)
+        }
+    }
+    g.move_hero(dt)
+    if g.state != .Play { return }
+    for i in 0..g.foes.len() {
+        let f = g.foes[i]
+        g.move_foe(mut f, dt)
+        g.foes[i] = f
+    }
+    g.touch()
+    if g.acorn is .Some(a) {
+        let left = a.left - dt
+        if left <= 0.0 {
+            g.acorn = .None
+            g.emit(.AcornGone)
+        } else {
+            g.acorn = .Some(Acorn { left, ..a })
+        }
+    }
+}
+
+fn Game.move_hero(mut g: Game, dt: f64) {
+    let h = g.hero
+    if h.want >= 0 && h.want != h.dir {
+        if h.want == opposite(h.dir) && h.t > 0.0 {
+            h.x += dx(h.dir)
+            h.z += dz(h.dir)
+            h.dir = h.want
+            h.t = 1.0 - h.t
+            h.want = -1
+        } else if h.t < 0.3 && g.can(h.x, h.z, h.want) {
+            // Small grace window: a turn pressed just late still counts.
+            h.dir = h.want
+            h.want = -1
+            h.moving = true
+        }
+    } else if h.want == h.dir {
+        h.want = -1
+        if g.can(h.x, h.z, h.dir) { h.moving = true }
+    }
+    if h.moving && h.t == 0.0 && !g.can(h.x, h.z, h.dir) { h.moving = false }
+    g.hero = h
+    if !h.moving { return }
+    h.t += g.hero_speed() * dt
+    if h.t < 1.0 {
+        g.hero = h
+        return
+    }
+    h.x += dx(h.dir)
+    h.z += dz(h.dir)
+    h.t -= 1.0
+    g.hero = h
+    g.collect()
+    if h.want >= 0 && g.can(h.x, h.z, h.want) {
+        h.dir = h.want
+        h.want = -1
+        g.hero = h
+        return
+    }
+    if g.can(h.x, h.z, h.dir) { return }
+    let right = (h.dir + 1) % 4
+    let back_left = (h.dir + 3) % 4
+    let can_right = g.can(h.x, h.z, right)
+    let can_left = g.can(h.x, h.z, back_left)
+    if g.auto_bend && can_right != can_left {
+        h.dir = if can_right { right } else { back_left }
+    } else {
+        h.t = 0.0
+        h.moving = false
+    }
+    g.hero = h
+}
+
+fn Game.add(mut g: Game, points: i64) {
+    g.score += points
+    if g.score >= g.bonus_life {
+        g.lives += 1
+        g.bonus_life += 10000
+        g.emit(.Life)
+    }
+}
+
+fn Game.collect(mut g: Game) {
+    let h = g.hero
+    let x = h.x.to_f64()
+    let z = h.z.to_f64()
+    let key = g.garden.at(h.x, h.z)
+    let item = g.items[key]
+    if g.acorn is .Some(a) && a.x == h.x && a.z == h.z {
+        g.add(250)
+        g.acorn = .None
+        g.events.push(Event { kind: .Acorn, x, z, points: 250 })
+    }
+    if item == 0 { return }
+    g.items[key] = 0
+    g.left -= 1
+    g.add(if item == DROP { 5 } else { 25 })
+    g.events.push(Event { kind: if item == DROP { Kind.Drop } else { Kind.Flare }, x, z })
+    if item == FLARE {
+        g.flare = g.flare_time()
+        g.chain = 0
+        for i in 0..g.foes.len() {
+            if g.foes[i].mode == .Roam {
+                g.foes[i].mode = .Dazed
+                g.foes[i].turn_back = true
+            }
+        }
+    }
+    let eaten = g.total - g.left
+    let mark: f64 = if g.acorns_left == 2 { 0.35 } else { 0.7 }
+    if g.acorns_left > 0 && eaten.to_f64() >= g.total.to_f64() * mark {
+        g.acorns_left -= 1
+        let spots: Vec<Tile> = []
+        for t in g.garden.open {
+            if g.items[g.garden.at(t.x, t.z)] == 0 && hypot((t.x - h.x).to_f64(), (t.z - h.z).to_f64()) > 4.0 { spots.push(t) }
+        }
+        if spots.len() > 0 {
+            let t = spots[g.rnd.pick(spots.len())]
+            g.acorn = .Some(Acorn { x: t.x, z: t.z, left: 12.0 })
+            g.emit(.AcornShown)
+        }
+    }
+    if g.left == 0 {
+        g.state = .Won
+        g.timer = 3.0
+        g.emit(.Won)
+    }
+}
+
+/// Each foe has its own idea of where to go.
+fn Game.aim(mut g: Game, mut f: Foe) -> Tile {
+    let h = g.hero
+    let here = Tile { x: h.x, z: h.z }
+    if f.goal.x < 0 || (f.x == f.goal.x && f.z == f.goal.z) {
+        f.goal = g.garden.open[g.rnd.pick(g.garden.open.len())]
+    }
+    if !g.hunting() { return f.goal }
+    if f.i == 0 { return here }
+    if f.i == 1 {
+        let t = here
+        for _ in 0..5 {
+            if !g.can(t.x, t.z, h.dir) { break }
+            t.x += dx(h.dir)
+            t.z += dz(h.dir)
+        }
+        return if f.x == t.x && f.z == t.z { here } else { t }
+    }
+    if f.i == 2 {
+        // Guards the flower closest to the hero, and lunges when the hero is near.
+        if hypot((f.x - h.x).to_f64(), (f.z - h.z).to_f64()) < 5.0 { return here }
+        let best = here
+        let least: f64 = 1.0e300
+        for t in g.garden.flares {
+            if g.items[g.garden.at(t.x, t.z)] == 0 { continue }
+            let far = hypot((t.x - h.x).to_f64(), (t.z - h.z).to_f64())
+            if far < least {
+                least = far
+                best = t
+            }
+        }
+        return if best.x == f.x && best.z == f.z { here } else { best }
+    }
+    if g.sees(f) { here } else { f.goal }
+}
+
+fn Game.sees(g: Game, f: Foe) -> bool {
+    let h = g.hero
+    if f.x != h.x && f.z != h.z { return false }
+    let sx = sign(h.x - f.x)
+    let sz = sign(h.z - f.z)
+    let x = f.x
+    let z = f.z
+    while x != h.x || z != h.z {
+        if !g.garden.is_open(x, z) { return false }
+        x += sx
+        z += sz
+    }
+    true
+}
+
+fn Game.choose(mut g: Game, mut f: Foe) -> i64 {
+    let back = opposite(f.dir)
+    let ways: [i64; 4] = [0, 0, 0, 0]
+    let n: u64 = 0
+    for d: i64 in 0..4 {
+        if g.can(f.x, f.z, d) && (d != back || f.mode == .Home) {
+            ways[n] = d
+            n += 1
+        }
+    }
+    if n == 0 { return back }
+    if n == 1 { return ways[0] }
+    let to = match f.mode {
+        .Dazed => Tile { x: g.hero.x, z: g.hero.z },
+        .Home => f.home,
+        _ => g.aim(mut f),
+    }
+    let dist = distances(g.garden, to.x, to.z)
+    let flip: i16 = if f.mode == .Dazed { -1 } else { 1 }
+    let best = ways[0]
+    let least: i16 = 32000
+    for k in 0..n {
+        let d = ways[k]
+        let cost = flip * dist[g.garden.at(f.x + dx(d), f.z + dz(d))]
+        if cost < least {
+            least = cost
+            best = d
+        }
+    }
+    best
+}
+
+fn Game.move_foe(mut g: Game, mut f: Foe, dt: f64) {
+    if f.mode == .Well {
+        f.wait -= dt
+        if f.wait <= 0.0 {
+            f.mode = .Roam
+            f.dir = g.choose(mut f)
+            g.events.push(Event { kind: .Rise, x: f.x.to_f64(), z: f.z.to_f64() })
+        }
+        return
+    }
+    if f.turn_back {
+        f.turn_back = false
+        if f.t > 0.0 {
+            f.x += dx(f.dir)
+            f.z += dz(f.dir)
+            f.dir = opposite(f.dir)
+            f.t = 1.0 - f.t
+        }
+    }
+    let speed = match f.mode {
+        .Home => 11.0,
+        .Dazed => g.foe_speed() * 0.58,
+        _ => g.foe_speed(),
+    }
+    f.t += speed * dt
+    while f.t >= 1.0 {
+        f.x += dx(f.dir)
+        f.z += dz(f.dir)
+        f.t -= 1.0
+        if f.mode == .Home && f.x == f.home.x && f.z == f.home.z {
+            f.mode = .Well
+            f.wait = 2.0
+            f.t = 0.0
+            return
+        }
+        f.dir = g.choose(mut f)
+    }
+}
+
+fn Game.touch(mut g: Game) {
+    let (hx, hz) = g.hero.at()
+    for i in 0..g.foes.len() {
+        let f = g.foes[i]
+        if f.mode != .Roam && f.mode != .Dazed { continue }
+        let (x, z) = f.at()
+        if hypot(x - hx, z - hz) > 0.55 { continue }
+        if f.mode == .Dazed {
+            g.chain += 1
+            let points = 100 * g.chain
+            g.add(points)
+            let c = g.garden.centre
+            f.mode = .Home
+            f.home = Tile { x: c + dx(f.i), z: c + dz(f.i) }
+            g.foes[i] = f
+            g.events.push(Event { kind: .Catch, x, z, points })
+        } else {
+            g.lives -= 1
+            g.state = .Lost
+            g.timer = 2.2
+            g.emit(.Lost)
+            return
+        }
+    }
+}

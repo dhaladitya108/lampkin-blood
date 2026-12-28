@@ -1,0 +1,423 @@
+namespace lampkin
+
+@derive(Copy)
+pub struct V3 {
+    x: f64
+    y: f64
+    z: f64
+}
+
+@derive(Copy)
+priv struct Quat {
+    x: f64
+    y: f64
+    z: f64
+    w: f64
+}
+
+/// The turn that points straight up (0, 1, 0) at `n`.
+priv fn Quat.from_up(n: V3) -> Quat {
+    let r = n.y + 1.0
+    let q = if r < 0.00000001 {
+        Quat { x: 0.0, y: 0.0, z: 1.0, w: 0.0 }
+    } else {
+        Quat { x: n.z, y: 0.0, z: -n.x, w: r }
+    }
+    let l = 1.0 / (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt()
+    Quat { x: q.x * l, y: q.y * l, z: q.z * l, w: q.w * l }
+}
+
+/// Spins around the up line before the turn `a`.
+priv fn Quat.spun(a: Quat, angle: f64) -> Quat {
+    let by = (angle / 2.0).sin()
+    let bw = (angle / 2.0).cos()
+    Quat {
+        x: a.x * bw - a.z * by,
+        y: a.y * bw + a.w * by,
+        z: a.z * bw + a.x * by,
+        w: a.w * bw - a.y * by,
+    }
+}
+
+priv fn Quat.from_euler(x: f64, y: f64, z: f64) -> Quat {
+    let (s1, c1) = (x / 2.0).sin_cos()
+    let (s2, c2) = (y / 2.0).sin_cos()
+    let (s3, c3) = (z / 2.0).sin_cos()
+    Quat {
+        x: s1 * c2 * c3 + c1 * s2 * s3,
+        y: c1 * s2 * c3 - s1 * c2 * s3,
+        z: c1 * c2 * s3 + s1 * s2 * c3,
+        w: c1 * c2 * c3 - s1 * s2 * s3,
+    }
+}
+
+/// Adds one 4x4 placement matrix, laid out the way the graphics card wants it.
+priv fn push_matrix(mut out: Vec<f32>, p: V3, q: Quat, s: f64) {
+    let x2 = q.x + q.x
+    let y2 = q.y + q.y
+    let z2 = q.z + q.z
+    let xx = q.x * x2
+    let xy = q.x * y2
+    let xz = q.x * z2
+    let yy = q.y * y2
+    let yz = q.y * z2
+    let zz = q.z * z2
+    let wx = q.w * x2
+    let wy = q.w * y2
+    let wz = q.w * z2
+    out.push(((1.0 - (yy + zz)) * s).to_f32())
+    out.push(((xy + wz) * s).to_f32())
+    out.push(((xz - wy) * s).to_f32())
+    out.push(0.0)
+    out.push(((xy - wz) * s).to_f32())
+    out.push(((1.0 - (xx + zz)) * s).to_f32())
+    out.push(((yz + wx) * s).to_f32())
+    out.push(0.0)
+    out.push(((xz + wy) * s).to_f32())
+    out.push(((yz - wx) * s).to_f32())
+    out.push(((1.0 - (xx + yy)) * s).to_f32())
+    out.push(0.0)
+    push3(mut out, p.x, p.y, p.z)
+    out.push(1.0)
+}
+
+@inline
+priv fn push3(mut out: Vec<f32>, a: f64, b: f64, c: f64) {
+    out.push(a.to_f32())
+    out.push(b.to_f32())
+    out.push(c.to_f32())
+}
+
+/// Every shape list the page hands to the graphics card. The page reads them by number, in this order.
+pub struct World {
+    floor_at: Vec<f32> = []
+    floor_uv: Vec<f32> = []
+    hedge_at: Vec<f32> = []
+    hedge_normal: Vec<f32> = []
+    hedge_uv: Vec<f32> = []
+    hedge_index: Vec<u32> = []
+    leaf_place: Vec<f32> = []
+    leaf_color: Vec<f32> = []
+    petal_place: Vec<f32> = []
+    petal_color: Vec<f32> = []
+    crown_place: Vec<f32> = []
+    crown_color: Vec<f32> = []
+    blade_place: Vec<f32> = []
+    blade_color: Vec<f32> = []
+    trunks: Vec<f32> = []
+}
+
+pub fn build_world(g: Garden) -> World {
+    let w = World {}
+    let rnd = Rnd.new((g.level * 13 + 3).to_u32())
+    floor(mut w, g)
+    hedge_body(mut w, g)
+    leaves(mut w, g, mut rnd)
+    blossoms(mut w, g, mut rnd)
+    meadow(mut w, g, mut rnd)
+    w
+}
+
+priv fn floor(mut w: World, g: Garden) {
+    for t in g.open { slab(mut w, g, t) }
+    for t in g.hedge { slab(mut w, g, t) }
+    slab(mut w, g, Tile { x: g.centre, z: g.centre })
+}
+
+priv fn slab(mut w: World, g: Garden, t: Tile) {
+    for k: i64 in 0..4 {
+        let x = (t.x - g.centre).to_f64() + (if k % 2 == 0 { -0.5 } else { 0.5 })
+        let z = (t.z - g.centre).to_f64() + (if k < 2 { -0.5 } else { 0.5 })
+        push3(mut w.floor_at, x, 0.0, z)
+        w.floor_uv.push((x / 3.8).to_f32())
+        w.floor_uv.push((-z / 3.8).to_f32())
+    }
+}
+
+/// Smooth wobble that is the same wherever two hedge pieces meet.
+priv fn wobble(x: f64, y: f64, z: f64) -> f64 {
+    (x * 5.1 + z * 3.7).sin() * 0.4 + (x * 2.3 - z * 6.1 + y * 4.0).sin() * 0.35 + (y * 9.0 + x * 8.0 + z * 7.0).sin() * 0.25
+}
+
+priv fn to_open(g: Garden, x: f64, z: f64) -> f64 {
+    let d: f64 = 0.5
+    let i = round(x)
+    let j = round(z)
+    for b: i64 in 0..3 {
+        for a: i64 in 0..3 {
+            let p = i + a - 1
+            let q = j + b - 1
+            if !g.is_open(p, q) { continue }
+            let far = hypot(high(0.0, (x - p.to_f64()).abs() - 0.5), high(0.0, (z - q.to_f64()).abs() - 0.5))
+            d = low(d, far)
+        }
+    }
+    d
+}
+
+priv struct Hedges {
+    size: i64
+    is: Vec<u8>
+}
+
+priv fn Hedges.has(h: Hedges, x: i64, z: i64) -> bool {
+    x >= 0 && z >= 0 && x < h.size && z < h.size && h.is[(z * h.size + x).to_u64()] == 1
+}
+
+/// Pulls hedge edges back from the path. Depends only on position, so pieces still join.
+priv fn Hedges.inset(h: Hedges, x: f64, z: f64) -> (f64, f64) {
+    let a: i64 = 0
+    let b: i64 = 0
+    for s: i64 in 0..2 {
+        for t: i64 in 0..2 {
+            let ox = if s == 0 { -0.02 } else { 0.02 }
+            let oz = if t == 0 { -0.02 } else { 0.02 }
+            if h.has(round(x + ox), round(z + oz)) { continue }
+            a -= s * 2 - 1
+            b -= t * 2 - 1
+        }
+    }
+    (sign(a).to_f64(), sign(b).to_f64())
+}
+
+const CUT: i64 = 6
+
+/// One face of a hedge block. `side` is 0 for the top, then south, north, east, west.
+priv fn hedge_face(mut w: World, g: Garden, h: Hedges, t: Tile, side: i64) {
+    let start = (w.hedge_at.len() / 3).to_u32()
+    let half = g.centre.to_f64()
+    let tx = t.x.to_f64()
+    let tz = t.z.to_f64()
+    let cut = CUT.to_f64()
+    let nx = if side == 3 { 1.0 } else if side == 4 { -1.0 } else { 0.0 }
+    let ny = if side == 0 { 1.0 } else { 0.0 }
+    let nz = if side == 1 { 1.0 } else if side == 2 { -1.0 } else { 0.0 }
+    for j: i64 in 0..CUT + 1 {
+        for i: i64 in 0..CUT + 1 {
+            let u = i.to_f64() / cut
+            let v = j.to_f64() / cut
+            let y = if side == 0 { HEDGE } else { HEDGE * (1.0 - v) }
+            let x = match side {
+                2 => tx + 0.5 - u,
+                3 => tx + 0.5,
+                4 => tx - 0.5,
+                _ => tx - 0.5 + u,
+            }
+            let z = match side {
+                0 => tz - 0.5 + v,
+                1 => tz + 0.5,
+                2 => tz - 0.5,
+                3 => tz + 0.5 - u,
+                _ => tz - 0.5 + u,
+            }
+            let sway = wobble(x, y, z)
+            let py = y
+            if y > HEDGE - 0.01 {
+                let drop = 1.0 - low(1.0, to_open(g, x, z) / 0.22)
+                py = HEDGE + sway * 0.025 - 0.1 * (drop * drop)
+            }
+            let (ix, iz) = h.inset(x, z)
+            let pull = 0.1 + sway * 0.03 + (y / HEDGE) * 0.02
+            push3(mut w.hedge_at, x - half + ix * pull, py, z - half + iz * pull)
+            push3(mut w.hedge_normal, nx, ny, nz)
+            let across = if side >= 3 { z } else { x }
+            w.hedge_uv.push((across * 0.7).to_f32())
+            w.hedge_uv.push(((if side == 0 { z } else { y }) * 0.7).to_f32())
+        }
+    }
+    let row = CUT.to_u32() + 1
+    for j: u32 in 0..row - 1 {
+        for i: u32 in 0..row - 1 {
+            let a = start + j * row + i
+            w.hedge_index.push(a)
+            w.hedge_index.push(a + row)
+            w.hedge_index.push(a + 1)
+            w.hedge_index.push(a + 1)
+            w.hedge_index.push(a + row)
+            w.hedge_index.push(a + row + 1)
+        }
+    }
+}
+
+priv fn hedge_body(mut w: World, g: Garden) {
+    let h = Hedges { size: g.size, is: Vec.filled((g.size * g.size).to_u64(), 0) }
+    for t in g.hedge { h.is[g.at(t.x, t.z)] = 1 }
+    for t in g.hedge {
+        hedge_face(mut w, g, h, t, 0)
+        if bare(g, h, t.x, t.z + 1) { hedge_face(mut w, g, h, t, 1) }
+        if bare(g, h, t.x, t.z - 1) { hedge_face(mut w, g, h, t, 2) }
+        if bare(g, h, t.x + 1, t.z) { hedge_face(mut w, g, h, t, 3) }
+        if bare(g, h, t.x - 1, t.z) { hedge_face(mut w, g, h, t, 4) }
+    }
+}
+
+priv fn bare(g: Garden, h: Hedges, x: i64, z: i64) -> bool { !h.has(x, z) && !(x == g.centre && z == g.centre) }
+
+@derive(Copy)
+priv struct Sprig {
+    at: V3
+    n: V3
+}
+
+const SIDE_X: [i64; 4] = [1, -1, 0, 0]
+const SIDE_Z: [i64; 4] = [0, 0, 1, -1]
+
+priv fn leaves(mut w: World, g: Garden, mut rnd: Rnd) {
+    let list: Vec<Sprig> = []
+    for t in g.hedge {
+        let x = t.x.to_f64()
+        let z = t.z.to_f64()
+        for _ in 0..190 {
+            let u = rnd.next() - 0.5
+            let v = rnd.next() - 0.5
+            if u.abs() > 0.42 && g.is_open(t.x + (if u > 0.0 { 1 } else { -1 }), t.z) { continue }
+            if v.abs() > 0.42 && g.is_open(t.x, t.z + (if v > 0.0 { 1 } else { -1 })) { continue }
+            let y = HEDGE - 0.05 + rnd.next() * 0.05
+            list.push(Sprig { at: V3 { x: x + u, y, z: z + v }, n: V3 { x: 0.0, y: 1.0, z: 0.0 } })
+        }
+        for d in 0..4 {
+            if !g.is_open(t.x + SIDE_X[d], t.z + SIDE_Z[d]) { continue }
+            let sx = SIDE_X[d].to_f64()
+            let sz = SIDE_Z[d].to_f64()
+            for _ in 0..120 {
+                let u = rnd.next() - 0.5
+                let y = 0.02 + rnd.next().pow(0.8) * (HEDGE - 0.05)
+                list.push(Sprig {
+                    at: V3 { x: x + sx * 0.385 + sz * u, y, z: z + sz * 0.385 + sx * u },
+                    n: V3 { x: sx, y: 0.0, z: sz },
+                })
+            }
+        }
+    }
+    let half = g.centre.to_f64()
+    w.leaf_place.reserve(list.len() * 16)
+    w.leaf_color.reserve(list.len() * 3)
+    for s in list {
+        let nx = s.n.x * 0.9 + rnd.next() - 0.5
+        let ny = s.n.y * 0.7 + 0.35 + (rnd.next() - 0.5) * 0.9
+        let nz = s.n.z * 0.9 + rnd.next() - 0.5
+        let q = Quat.from_up(unit(V3 { x: nx, y: ny, z: nz })).spun(rnd.next() * 6.3)
+        let size = 0.055 + rnd.next() * 0.055
+        push_matrix(mut w.leaf_place, V3 { x: s.at.x - half, y: s.at.y, z: s.at.z - half }, q, size)
+        let fresh = rnd.next()
+        let blue = 0.022 + rnd.next() * 0.025
+        if rnd.next() < 0.035 {
+            push3(mut w.leaf_color, 0.22, 0.13, 0.03)
+        } else {
+            push3(mut w.leaf_color, 0.035 + fresh * 0.065, 0.085 + fresh * 0.1, blue)
+        }
+    }
+}
+
+priv fn unit(v: V3) -> V3 {
+    let l = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()
+    let k = 1.0 / (if l == 0.0 { 1.0 } else { l })
+    V3 { x: v.x * k, y: v.y * k, z: v.z * k }
+}
+
+@derive(Copy)
+priv struct Bud {
+    x: f64
+    z: f64
+    rose: bool
+}
+
+priv fn blossoms(mut w: World, g: Garden, mut rnd: Rnd) {
+    let spots: Vec<Bud> = []
+    for t in g.hedge {
+        if rnd.next() > 0.34 { continue }
+        let n = 2 + (rnd.next() * 5.0).floor().to_u64()
+        let cx = rnd.next() - 0.5
+        let cz = rnd.next() - 0.5
+        let rose = rnd.next() < 0.3
+        for _ in 0..n {
+            let x = t.x.to_f64() + cx * 0.6 + (rnd.next() - 0.5) * 0.4
+            let z = t.z.to_f64() + cz * 0.6 + (rnd.next() - 0.5) * 0.4
+            spots.push(Bud { x, z, rose })
+        }
+    }
+    let half = g.centre.to_f64()
+    for b in spots {
+        let s = 0.045 + rnd.next() * 0.03
+        let ex = -PI / 2.0 + rnd.next() - 0.5
+        let ey = rnd.next() - 0.5
+        let ez = rnd.next() * 6.0
+        push_matrix(mut w.petal_place, V3 { x: b.x - half, y: HEDGE + 0.035, z: b.z - half }, Quat.from_euler(ex, ey, ez), s)
+        if b.rose { push3(mut w.petal_color, 0.8, 0.25, 0.32) } else { push3(mut w.petal_color, 0.85, 0.85, 0.78) }
+    }
+}
+
+@derive(Copy)
+priv struct Crown {
+    x: f64
+    y: f64
+    z: f64
+    s: f64
+}
+
+const TREES: i64 = 40
+const CROWN_LEAVES: u64 = 230
+const BLADES: u64 = 16000
+
+priv fn meadow(mut w: World, g: Garden, mut rnd: Rnd) {
+    let half = g.centre.to_f64()
+    let size = g.size.to_f64()
+    let used: Vec<u8> = Vec.filled((g.size * g.size).to_u64(), 0)
+    for t in g.hedge { used[g.at(t.x, t.z)] = 1 }
+    for t in g.open { used[g.at(t.x, t.z)] = 1 }
+    let crowns: Vec<Crown> = []
+    for k: i64 in 0..TREES {
+        let a = k.to_f64() / TREES.to_f64() * PI * 2.0 + rnd.next() * 0.1
+        let r = size * 0.72 + 2.5 + rnd.next() * 9.0
+        let x = a.cos() * r
+        let z = a.sin() * r
+        let h = 1.5 + rnd.next() * 1.4
+        push3(mut w.trunks, x, h, z)
+        for _ in 0..5 {
+            let cx = x + (rnd.next() - 0.5) * 1.7
+            let cy = h + rnd.next() * 1.4
+            let cz = z + (rnd.next() - 0.5) * 1.7
+            crowns.push(Crown { x: cx, y: cy, z: cz, s: 0.7 + rnd.next() * 0.6 })
+        }
+    }
+    w.crown_place.reserve(crowns.len() * CROWN_LEAVES * 16)
+    w.crown_color.reserve(crowns.len() * CROWN_LEAVES * 3)
+    for c in crowns {
+        for _ in 0..CROWN_LEAVES {
+            let px = rnd.next() - 0.5
+            let py = rnd.next() - 0.5
+            let pz = rnd.next() - 0.5
+            let p = unit(V3 { x: px, y: py, z: pz })
+            let far = c.s * (0.72 + rnd.next() * 0.3)
+            let lift = p.y * far / c.s
+            let at = V3 { x: p.x * far + c.x, y: p.y * far * 0.8 + c.y, z: p.z * far + c.z }
+            let ex = rnd.next() * 6.0
+            let ey = rnd.next() * 6.0
+            let ez = rnd.next() * 6.0
+            push_matrix(mut w.crown_place, at, Quat.from_euler(ex, ey, ez), 0.2 + rnd.next() * 0.14)
+            let green = 0.03 + high(0.0, lift) * 0.05 + rnd.next() * 0.02
+            push3(mut w.crown_color, green * 0.65, green * 1.25, green * 0.6)
+        }
+    }
+    w.blade_place.reserve(BLADES * 16)
+    w.blade_color.reserve(BLADES * 3)
+    for _ in 0..BLADES {
+        let x: f64 = 0.0
+        let z: f64 = 0.0
+        while true {
+            let a = rnd.next() * 6.283
+            let r = size * 0.4 + rnd.next() * size * 0.55
+            x = a.cos() * r
+            z = a.sin() * r
+            let i = round(x + half)
+            let j = round(z + half)
+            if i < 0 || j < 0 || i >= g.size || j >= g.size || used[g.at(i, j)] == 0 { break }
+        }
+        let ex = (rnd.next() - 0.5) * 0.7
+        let ey = rnd.next() * 6.0
+        let ez = (rnd.next() - 0.5) * 0.7
+        push_matrix(mut w.blade_place, V3 { x, y: -0.03, z }, Quat.from_euler(ex, ey, ez), 0.5 + rnd.next() * 0.8)
+        let green = 0.1 + rnd.next() * 0.1
+        push3(mut w.blade_color, green * 0.7, green * 1.2, green * 0.45)
+    }
+}

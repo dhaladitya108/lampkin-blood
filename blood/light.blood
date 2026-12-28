@@ -1,0 +1,128 @@
+namespace lampkin
+
+pub const HEDGE: f64 = 0.64
+pub const LAMP_Y: f64 = 1.16
+pub const TEXELS: i64 = 14
+const LAMP_COLORS: [[f64; 3]; 4] = [[1.0, 0.5, 0.16], [0.16, 0.85, 0.66], [1.0, 0.44, 0.13], [0.95, 0.2, 0.24]]
+const BOUNCE_TINT: [f64; 3] = [0.75, 1.0, 0.6]
+
+/// Cuts a number down to 16 bits the same way Three.js does (it drops the spare digits).
+pub fn half(value: f64) -> u16 {
+    let f = low(65504.0, high(-65504.0, value)).to_f32().to_bits()
+    let minus: u32 = (f >> 16) & 0x8000
+    let e = ((f >> 23) & 0xff).to_i32() - 127
+    let m: u32 = f & 0x007fffff
+    if e < -27 { return minus.to_u16() }
+    if e < -14 {
+        let base: u32 = 0x0400 >> (0 - e - 14).to_u32()
+        return ((base | minus) + (m >> (0 - e - 1).to_u32())).to_u16()
+    }
+    ((((e + 15).to_u32() << 10) | minus) + (m >> 13)).to_u16()
+}
+
+/// Works out lamp light once per garden: shadowed light on paths, open light on hedge tops,
+/// one soft bounce between hedges, and dark contact lines in the corners.
+pub fn bake_light(g: Garden, mut out: [u16]) {
+    let w = g.size * TEXELS
+    let total = (w * w).to_u64()
+    let texels = TEXELS.to_f64()
+    let direct: Vec<f32> = Vec.filled(total * 3, 0.0)
+    let open: Vec<u8> = Vec.filled(total, 0)
+    let contact: Vec<f32> = Vec.filled(total, 0.0)
+    for y: i64 in 0..w {
+        for x: i64 in 0..w {
+            let i = (y * w + x).to_u64()
+            let tx = ((x.to_f64() + 0.5) / texels).floor().to_i64()
+            let tz = ((y.to_f64() + 0.5) / texels).floor().to_i64()
+            let lit = g.is_open(tx, tz) || (tx == g.centre && tz == g.centre)
+            if lit { open[i] = 1 }
+            let px = (x.to_f64() + 0.5) / texels - 0.5
+            let pz = (y.to_f64() + 0.5) / texels - 0.5
+            let edge: f64 = 0.5
+            if lit {
+                let u = px - tx.to_f64()
+                let v = pz - tz.to_f64()
+                if !g.is_open(tx - 1, tz) { edge = low(edge, u + 0.5) }
+                if !g.is_open(tx + 1, tz) { edge = low(edge, 0.5 - u) }
+                if !g.is_open(tx, tz - 1) { edge = low(edge, v + 0.5) }
+                if !g.is_open(tx, tz + 1) { edge = low(edge, 0.5 - v) }
+            }
+            contact[i] = if lit { (0.34 + 0.66 * low(1.0, edge / 0.3)).to_f32() } else { 1.0 }
+            for n in 0..g.lamps.len() {
+                let l = g.lamps[n]
+                let reach = hypot(l.lx - px, l.lz - pz)
+                if reach > 7.0 { continue }
+                let y0 = if lit { 0.12 } else { HEDGE }
+                let seen = if lit { lamp_seen(g, l, px, pz, y0, reach) } else { 1.0 }
+                if seen == 0.0 { continue }
+                let h = LAMP_Y - y0
+                let d2 = reach * reach + h * h
+                let fade = reach / 7.0
+                let power = seen * (0.3 + 0.7 * h / d2.sqrt()) / (0.35 + d2) * high(0.0, 1.0 - fade * fade) * 2.1
+                for k in 0..3 {
+                    direct[i * 3 + k] = (direct[i * 3 + k].to_f64() + LAMP_COLORS[n % 4][k] * power).to_f32()
+                }
+            }
+        }
+    }
+
+    // The bounce: blur the lit paths, never letting light cross a hedge.
+    let bounce = direct.clone()
+    let step: i64 = 5
+    for _ in 0..5 {
+        let next: Vec<f32> = Vec.filled(total * 3, 0.0)
+        for y: i64 in 0..w {
+            for x: i64 in 0..w {
+                let i = (y * w + x).to_u64()
+                let n: f64 = 1.0
+                let r = bounce[i * 3].to_f64()
+                let gr = bounce[i * 3 + 1].to_f64()
+                let b = bounce[i * 3 + 2].to_f64()
+                for d: i64 in 0..4 {
+                    let a = x + dx(d) * step
+                    let c = y + dz(d) * step
+                    if a < 0 || c < 0 || a >= w || c >= w { continue }
+                    let j = (c * w + a).to_u64()
+                    if open[j] != open[i] { continue }
+                    n += 1.0
+                    r += bounce[j * 3].to_f64()
+                    gr += bounce[j * 3 + 1].to_f64()
+                    b += bounce[j * 3 + 2].to_f64()
+                }
+                next[i * 3] = (r / n).to_f32()
+                next[i * 3 + 1] = (gr / n).to_f32()
+                next[i * 3 + 2] = (b / n).to_f32()
+            }
+        }
+        bounce = move next
+    }
+    for i in 0..total {
+        for k in 0..3 {
+            out[i * 4 + k] = half(direct[i * 3 + k].to_f64() + bounce[i * 3 + k].to_f64() * 0.5 * BOUNCE_TINT[k])
+        }
+        out[i * 4 + 3] = half(contact[i].to_f64())
+    }
+}
+
+/// How much of a lamp a spot on the path can see, from 0 to 1.
+priv fn lamp_seen(g: Garden, l: Lamp, px: f64, pz: f64, y0: f64, reach: f64) -> f64 {
+    let seen: f64 = 0.0
+    let steps = (reach * 9.0).ceil()
+    for r: i64 in 0..4 {
+        let lx = l.lx + (if r % 2 == 1 { 0.06 } else { -0.06 })
+        let lz = l.lz + (if r >= 2 { 0.06 } else { -0.06 })
+        let clear = true
+        let s: f64 = 1.0
+        while s < steps {
+            let t = s / steps
+            if y0 + (LAMP_Y - y0) * t > HEDGE { break }
+            if !g.is_open(round(px + (lx - px) * t), round(pz + (lz - pz) * t)) {
+                clear = false
+                break
+            }
+            s += 1.0
+        }
+        if clear { seen += 0.25 }
+    }
+    seen
+}

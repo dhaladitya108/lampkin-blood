@@ -1,0 +1,456 @@
+namespace lampkin
+
+const SPARKS: u64 = 260
+const FLIES: i64 = 90
+const YAW: [f64; 4] = [3.141592653589793, 1.5707963267948966, 0.0, -1.5707963267948966]
+
+/// Order matters: the page sends these by number.
+@derive(Copy, Eq)
+pub enum View { Follow, Above, Eyes }
+
+@derive(Copy)
+pub struct Actor {
+    x: f64 = 0.0
+    z: f64 = 0.0
+    turn: f64 = 0.0
+    pale: f64 = 0.0
+    roll: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct Mood {
+    hero: f64 = 3.6
+    air: f64 = 1.0
+    night: bool = true
+}
+
+/// Everything that moves on screen, worked out from the rules once per frame.
+pub struct Stage {
+    game: Game
+    rnd: Rnd
+    demo: bool
+    calm: bool
+    paused: bool = false
+    view: View = .Follow
+    mood: Mood = Mood {}
+    last: f64 = 0.0
+    snap: bool = true
+    yaw: f64 = 1.5707963267948966
+    eye: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    look: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    flash: f64 = 0.0
+    hero: Actor = Actor {}
+    step: f64 = 0.0
+    foes: Vec<Actor>
+    spark_next: u64 = 0
+    spark_life: Vec<f32>
+    spark_push: Vec<f32>
+    spark_at: Vec<f32>
+    spark_color: Vec<f32>
+    tune_step: i64 = 0
+    notes: Vec<Note> = []
+    /// Events the page still has to react to.
+    news: Vec<Event> = []
+    pose: Vec<f64> = []
+}
+
+pub fn Stage.new(seed: u32, demo: bool, calm: bool) -> Stage {
+    let game = Game.new()
+    game.events.clear()
+    Stage {
+        game: move game, rnd: Rnd.new(seed), demo, calm,
+        foes: [Actor {}, Actor {}, Actor {}, Actor {}],
+        spark_life: Vec.filled(SPARKS, 0.0),
+        spark_push: Vec.filled(SPARKS * 3, 0.0),
+        spark_at: Vec.filled(SPARKS * 3, -99.0),
+        spark_color: Vec.filled(SPARKS * 3, 0.0),
+    }
+}
+
+@inline
+priv fn ease(rate: f64, dt: f64) -> f64 { 1.0 - (-rate * dt).exp() }
+
+/// The same angle as `to`, but the short way round from `from`.
+@inline
+priv fn near(from: f64, to: f64) -> f64 { from + (to - from).sin().atan2((to - from).cos()) }
+
+priv fn turned(now: f64, to: f64, k: f64) -> f64 { near(now, now + (near(now, to) - now) * k) }
+
+pub fn Stage.set_view(mut s: Stage, v: View) {
+    s.view = v
+    s.game.auto_bend = v == .Eyes
+    s.snap = true
+}
+
+pub fn Stage.press(mut s: Stage, dir: i64) {
+    if s.view != .Eyes {
+        s.game.steer(dir)
+    } else if dir != 0 {
+        s.game.turn(dir)
+    } else {
+        s.game.steer(s.game.hero.dir)
+    }
+}
+
+fn Stage.burst(mut s: Stage, x: f64, y: f64, z: f64, count: u64, color: [f64; 3], force: f64) {
+    for _ in 0..count {
+        s.spark_next = (s.spark_next + 1) % SPARKS
+        let n = s.spark_next
+        let i = n * 3
+        let a = s.rnd.next() * 6.3
+        let far = force * (0.3 + s.rnd.next())
+        s.spark_at[i] = x.to_f32()
+        s.spark_at[i + 1] = y.to_f32()
+        s.spark_at[i + 2] = z.to_f32()
+        for k in 0..3 { s.spark_color[i + k] = color[k].to_f32() }
+        s.spark_push[i] = (a.cos() * far).to_f32()
+        s.spark_push[i + 1] = ((0.4 + s.rnd.next()) * force).to_f32()
+        s.spark_push[i + 2] = (a.sin() * far).to_f32()
+        s.spark_life[n] = (0.5 + s.rnd.next() * 0.5).to_f32()
+    }
+}
+
+/// Sparks, flashes and sounds for whatever just happened in the rules.
+pub fn Stage.react(mut s: Stage) {
+    let events = std.mem.take(mut s.game.events)
+    for e in events {
+        play(mut s.notes, e, mut s.tune_step, mut s.rnd)
+        let half = s.game.garden.centre.to_f64()
+        let x = e.x - half
+        let z = e.z - half
+        match e.kind {
+            .Drop => s.burst(x, 0.3, z, 3, [0.5, 1.0, 1.3], 0.7),
+            .Flare => {
+                s.burst(x, 0.4, z, 46, [2.0, 0.7, 1.0], 2.4)
+                s.flash = if s.calm { 0.2 } else { 1.0 }
+            }
+            .Catch => s.burst(x, 0.4, z, 40, [0.8, 1.4, 2.0], 1.9),
+            .Acorn => s.burst(x, 0.4, z, 30, [2.0, 1.3, 0.4], 1.7),
+            .Rise => s.burst(x, 0.3, z, 16, [0.7, 0.35, 1.7], 1.1),
+            .Ready => { s.snap = true }
+            .Won => { s.flash = if s.calm { 0.2 } else { 0.7 } }
+            .Lost => {
+                let hero = s.hero
+                s.burst(hero.x, 0.4, hero.z, 34, [1.6, 0.7, 0.25], 1.5)
+            }
+            _ => {}
+        }
+        s.news.push(e)
+    }
+}
+
+/// One frame. `now` is in milliseconds, `w` and `h` are the window size.
+pub fn Stage.frame(mut s: Stage, now: f64, w: f64, h: f64) {
+    let dt = low(0.05, (now - s.last) / 1000.0)
+    s.last = now
+    s.react()
+    if !s.paused {
+        if s.demo && s.game.state == .Play { pilot(mut s.game) }
+        let left = dt
+        while left > 0.0 {
+            s.game.update(low(left, 1.0 / 120.0))
+            s.react()
+            left -= 1.0 / 120.0
+        }
+    }
+    let time = now / 1000.0
+    s.pose.clear()
+    let state = match s.game.state { .Title => 0.0, .Ready => 1.0, .Play => 2.0, .Lost => 3.0, .Won => 4.0, .Over => 5.0 }
+    s.put(state)
+    s.put(s.game.score.to_f64())
+    s.put(s.game.level.to_f64())
+    s.put(s.game.lives.to_f64())
+    let moving_dt = if s.paused { 0.0 } else { dt }
+    s.pose_hero(moving_dt, time)
+    for i in 0..4 { s.pose_foe(i, moving_dt, time) }
+    s.pose_garden(time)
+    s.fly_sparks(moving_dt)
+    s.move_camera(dt, time, w, h)
+    s.flash = high(0.0, s.flash - dt * 1.8)
+    s.put(s.flash)
+}
+
+@inline
+fn Stage.put(mut s: Stage, v: f64) { s.pose.push(v) }
+
+@inline
+fn Stage.put_bool(mut s: Stage, v: bool) { s.pose.push(if v { 1.0 } else { 0.0 }) }
+
+fn Stage.pose_hero(mut s: Stage, dt: f64, time: f64) {
+    let half = s.game.garden.centre.to_f64()
+    let (hx, hz) = s.game.hero.at()
+    let a = s.hero
+    let follow = if s.snap { 1.0 } else { ease(26.0, dt) }
+    a.x += (hx - half - a.x) * follow
+    a.z += (hz - half - a.z) * follow
+    let state = s.game.state
+    let title = state == .Title
+    a.turn = turned(a.turn, if title { 0.6 } else { YAW[s.game.hero.dir.to_u64()] }, ease(16.0, dt))
+    s.hero = a
+    let dying = if state == .Lost { low(1.0, (2.2 - s.game.timer) / 0.8) } else if state == .Over { 1.0 } else { 0.0 }
+    let flare = low(1.0, high(0.0, s.game.flare) / 0.6)
+    let moving = s.game.hero.moving && state == .Play
+    let walk = if moving { 1.0 } else { 0.0 }
+    s.step += dt * s.game.hero_speed() * 3.1 * walk
+    let step = s.step
+
+    // Root, then boots, body, ring.
+    s.put(a.x)
+    s.put(a.z)
+    s.put(a.turn)
+    for k: i64 in 0..2 {
+        let p = step + k.to_f64() * PI
+        s.put(p.sin() * 0.085 * walk)
+        s.put(high(0.0, p.cos()) * 0.06 * walk)
+    }
+    s.put(step.sin().abs() * 0.03 * walk + (time * 2.0).sin() * 0.005)
+    s.put(step.sin() * 0.07 * walk)
+    s.put(0.09 * walk)
+    s.put(step.sin() * 0.5 * walk)
+
+    // Flame, glass, glow, falling over.
+    let flicker = 1.0 + (time * 17.0).sin() * 0.05 + (time * 29.0).sin() * 0.04
+    let life = high(0.0, 1.0 - dying * 1.3)
+    let big = 1.0 + flare * 0.7
+    s.put(life * big)
+    s.put(life * flicker * big)
+    s.put(life * flicker)
+    s.put(life * (0.9 + flare * 1.2))
+    s.put(life * (0.09 + flare * 0.3))
+    s.put(1.3 + flare * 1.2)
+    s.put(dying * 1.45)
+    s.put((low(1.0, dying) * PI).sin() * 0.25)
+
+    // The light it carries: height, strength, reach, colour, glow in the air.
+    let flame = life * flicker
+    let inside = s.view == .Eyes && !title
+    s.put(if inside { 0.75 } else { 0.62 })
+    s.put(s.mood.hero * flame * (1.0 + flare * 1.7))
+    s.put(7.5 + flare * 3.0)
+    s.put(0.52 + flare * 0.02)
+    s.put(0.2 + flare * 0.14)
+    s.put(if inside { 0.0 } else { flame * s.mood.air * (0.22 + flare * 1.6) })
+}
+
+fn Stage.pose_foe(mut s: Stage, i: u64, dt: f64, clock: f64) {
+    let half = s.game.garden.centre.to_f64()
+    let f = s.game.foes[i]
+    let a = s.foes[i]
+    let (x, z) = f.at()
+    let jump = hypot(x - half - a.x, z - half - a.z) > 2.0
+    let k = if jump || s.snap { 1.0 } else { ease(24.0, dt) }
+    a.x += (x - half - a.x) * k
+    a.z += (z - half - a.z) * k
+    let out = if f.mode == .Well { 1.0 - low(1.0, high(0.0, f.wait) / 0.6) } else { 1.0 }
+    a.turn = turned(a.turn, YAW[f.dir.to_u64()], ease(12.0, dt))
+    let still = if s.game.state == .Lost { 0.0 } else { dt }
+    let now = clock + i.to_f64() * 0.7
+    let dazed = f.mode == .Dazed
+    let goal = if !dazed { 0.0 } else if s.game.flare < 2.0 && (now * 16.0).sin() > 0.0 { 0.15 } else { 1.0 }
+    a.pale += (goal - a.pale) * low(1.0, still * 14.0)
+    if i == 0 { a.roll += still * s.game.foe_speed() * 3.2 }
+    s.foes[i] = a
+    s.put(a.x)
+    s.put(a.z)
+    s.put(high(0.001, out * 1.3))
+    s.put_bool(out > 0.01 && s.game.state != .Title)
+    s.put(a.turn)
+    s.put_bool(f.mode == .Home)
+    s.put(a.pale)
+    s.put((now * 34.0).sin() * 0.05 * a.pale)
+    let time = if dazed { now * 0.6 } else { now }
+    match i {
+        0 => s.put(a.roll),
+        1 => {
+            let beat = (time * 13.0).sin()
+            s.put(0.3 + beat * 0.62)
+            s.put(0.47 - beat * 0.035 + (time * 2.1).sin() * 0.04)
+        }
+        2 => {
+            let p = (time * 2.5) % 1.0
+            let up = (low(1.0, p / 0.7) * PI).sin()
+            let squash = if p > 0.7 { ((p - 0.7) / 0.3 * PI).sin() * 0.17 } else { -up * 0.08 }
+            s.put(up * 0.19)
+            s.put(1.0 + squash * 0.6)
+            s.put(1.0 - squash)
+            s.put(up * 0.7)
+        }
+        _ => {
+            let p = time * 7.0
+            s.put(p.sin() * 0.13)
+            s.put((p - 0.8).sin() * 0.08)
+            s.put(p.cos().abs() * 0.025)
+            for foot: i64 in 0..2 {
+                let q = p + foot.to_f64() * PI
+                s.put(q.sin() * 0.07)
+                s.put(0.03 + high(0.0, q.cos()) * 0.04)
+            }
+        }
+    }
+}
+
+/// Flowers and the golden acorn.
+fn Stage.pose_garden(mut s: Stage, time: f64) {
+    let half = s.game.garden.centre.to_f64()
+    for i in 0..4 {
+        let t = s.game.garden.flares[i]
+        let on = s.game.items[s.game.garden.at(t.x, t.z)] != 0
+        s.put_bool(on)
+        s.put(1.1 + (time * 3.4 + i.to_f64()).sin() * 0.08)
+    }
+    match s.game.acorn {
+        .Some(a) => {
+            s.put_bool(a.left > 3.0 || (time * 14.0).sin() > -0.2)
+            s.put(a.x.to_f64() - half)
+            s.put(0.12 + (time * 2.5).sin() * 0.04)
+            s.put(a.z.to_f64() - half)
+        }
+        .None => { for _ in 0..4 { s.put(0.0) } }
+    }
+}
+
+fn Stage.fly_sparks(mut s: Stage, dt: f64) {
+    for n in 0..SPARKS {
+        let i = n * 3
+        if s.spark_life[n] <= 0.0 {
+            s.spark_at[i + 1] = -99.0
+            continue
+        }
+        s.spark_life[n] = (s.spark_life[n].to_f64() - dt).to_f32()
+        s.spark_push[i + 1] = (s.spark_push[i + 1].to_f64() - dt * 3.2).to_f32()
+        for k in 0..3 {
+            s.spark_at[i + k] = (s.spark_at[i + k].to_f64() + s.spark_push[i + k].to_f64() * dt).to_f32()
+            s.spark_color[i + k] = (s.spark_color[i + k].to_f64() * (1.0 - dt * 2.0)).to_f32()
+        }
+        if s.spark_at[i + 1].to_f64() < 0.03 {
+            s.spark_at[i + 1] = 0.03
+            s.spark_push[i + 1] = (s.spark_push[i + 1].to_f64() * -0.35).to_f32()
+        }
+    }
+}
+
+fn Stage.move_camera(mut s: Stage, dt: f64, time: f64, w: f64, h: f64) {
+    let hero = s.hero
+    let title = s.game.state == .Title
+    let first = s.view == .Eyes && !title
+    let tall = h > w
+    let size = s.game.garden.size.to_f64()
+    let dir = s.game.hero.dir
+    s.yaw = turned(s.yaw, YAW[dir.to_u64()], if s.snap { 1.0 } else { ease(11.0, dt) })
+    let fov: f64 = 42.0
+    let look = V3 { x: 0.0, y: 0.0, z: 0.3 }
+    let eye = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    if title {
+        let a = if s.calm { 0.7 } else { 0.7 + (time * 0.07).sin() * 0.5 }
+        look = V3 { x: hero.x + (if tall { 0.0 } else { -0.75 }), y: if tall { 0.0 } else { 0.4 }, z: hero.z }
+        eye = V3 { x: hero.x + a.sin() * 2.9, y: 1.75, z: hero.z + a.cos() * 2.9 }
+        fov = if tall { 58.0 } else { 46.0 }
+    } else if first {
+        let bob = if s.game.hero.moving && !s.calm { (time * 13.0).sin() * 0.012 } else { 0.0 }
+        let (sin, cos) = s.yaw.sin_cos()
+        eye = V3 { x: hero.x - sin * 0.1, y: 0.6 + bob, z: hero.z - cos * 0.1 }
+        look = V3 { x: hero.x + sin * 2.0, y: 0.5 + bob, z: hero.z + cos * 2.0 }
+        fov = if tall { 88.0 } else { 74.0 }
+    } else if s.view == .Above {
+        let room = (21.0 * PI / 180.0).tan()
+        let up = high(size * 0.53 / room, size * 0.53 / room / (w / h))
+        eye = V3 { x: 0.0, y: up, z: up * 0.16 }
+    } else {
+        let back = if tall { 1.5 } else { 1.06 }
+        let limit = high(0.0, size / 2.0 - 3.6)
+        look = V3 {
+            x: high(-limit, low(limit, hero.x + dx(dir).to_f64() * 0.55)),
+            y: 0.1,
+            z: high(-limit, low(limit, hero.z + dz(dir).to_f64() * 0.55)),
+        }
+        eye = V3 { x: look.x, y: 7.1 * back, z: look.z + 4.0 * back }
+    }
+    let rate = if s.snap || first { 1.0 } else { ease(5.5, dt) }
+    s.eye = toward(s.eye, eye, rate)
+    s.look = toward(s.look, look, rate)
+    s.snap = false
+    let e = s.eye
+    let l = s.look
+    s.put(e.x)
+    s.put(e.y)
+    s.put(e.z)
+    s.put(l.x)
+    s.put(l.y)
+    s.put(l.z)
+    s.put(fov)
+    s.put_bool(first)
+}
+
+priv fn toward(a: V3, b: V3, t: f64) -> V3 {
+    V3 { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t }
+}
+
+/// One small matrix per moonseed. Eaten seeds shrink to nothing.
+pub fn Stage.seeds(s: Stage, mut out: [f32]) {
+    let time = s.last / 1000.0
+    let half = s.game.garden.centre.to_f64()
+    for n in 0..s.game.garden.drops.len() {
+        let t = s.game.garden.drops[n]
+        let i = n * 16
+        let on: f32 = if s.game.items[s.game.garden.at(t.x, t.z)] != 0 { 1.0 } else { 0.0 }
+        let x = t.x.to_f64() - half
+        let z = t.z.to_f64() - half
+        out[i] = on
+        out[i + 5] = on
+        out[i + 10] = on
+        out[i + 12] = x.to_f32()
+        out[i + 13] = (0.24 + (time * 2.2 + x * 1.7 + z * 1.3).sin() * 0.025).to_f32()
+        out[i + 14] = z.to_f32()
+        out[i + 15] = 1.0
+    }
+}
+
+/// Fireflies: positions first, then colours.
+pub fn Stage.flies(s: Stage, mut out: [f32]) {
+    let time = s.last / 1000.0
+    let r = s.game.garden.size.to_f64() * 0.52
+    let t = time * 0.16
+    let glow = if s.mood.night { 1.6 } else { 0.5 }
+    for n: i64 in 0..FLIES {
+        let k = n.to_f64() * 12.9898
+        let i = (n * 3).to_u64()
+        let c = i + (FLIES * 3).to_u64()
+        out[i] = ((k * 3.1 + t * (1.0 + (n % 5).to_f64() * 0.2)).sin() * r).to_f32()
+        out[i + 1] = (0.75 + (k + time * 0.7).sin() * 0.3 + (n % 7).to_f64() * 0.09).to_f32()
+        out[i + 2] = ((k * 1.7 + t * (1.0 + (n % 4).to_f64() * 0.23)).cos() * r).to_f32()
+        let b = high(0.0, (time * 1.3 + k).sin())
+        let lit = b * b * b * glow
+        out[c] = (0.9 * lit).to_f32()
+        out[c + 1] = (1.1 * lit).to_f32()
+        out[c + 2] = (0.3 * lit).to_f32()
+    }
+}
+
+/// Dots for the little map: x, z, radius and a colour number. Returns how many.
+pub fn Stage.map_dots(s: Stage, mut out: [f32]) -> u32 {
+    let n: u64 = 0
+    let g = s.game.garden
+    for t in g.drops {
+        if s.game.items[g.at(t.x, t.z)] != 0 { dot(mut out, mut n, t.x.to_f64(), t.z.to_f64(), 1.3, 0.0) }
+    }
+    for t in g.flares {
+        if s.game.items[g.at(t.x, t.z)] != 0 { dot(mut out, mut n, t.x.to_f64(), t.z.to_f64(), 4.0, 1.0) }
+    }
+    if s.game.acorn is .Some(a) { dot(mut out, mut n, a.x.to_f64(), a.z.to_f64(), 5.0, 2.0) }
+    for f in s.game.foes {
+        let (x, z) = f.at()
+        let color = match f.mode { .Dazed => 7.0, .Home => 8.0, _ => 3.0 + f.i.to_f64() }
+        dot(mut out, mut n, x, z, 5.0, color)
+    }
+    let (x, z) = s.game.hero.at()
+    dot(mut out, mut n, x, z, 6.5, 9.0)
+    n.to_u32()
+}
+
+priv fn dot(mut out: [f32], mut n: u64, x: f64, z: f64, r: f64, color: f64) {
+    out[n * 4] = x.to_f32()
+    out[n * 4 + 1] = z.to_f32()
+    out[n * 4 + 2] = r.to_f32()
+    out[n * 4 + 3] = color.to_f32()
+    n += 1
+}

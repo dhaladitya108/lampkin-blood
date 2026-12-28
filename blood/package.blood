@@ -1,0 +1,9 @@
+/// Lampkin's rules, light, textures, world shapes and motion, built to WebAssembly.
+Package {
+    name: "lampkin"
+    src: "."
+    entry: "lampkin.root"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["lk_*"] }
+}

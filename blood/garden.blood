@@ -1,0 +1,262 @@
+namespace lampkin
+
+pub const DX: [i64; 4] = [0, 1, 0, -1]
+pub const DZ: [i64; 4] = [-1, 0, 1, 0]
+
+@inline
+pub fn dx(d: i64) -> i64 { DX[d.to_u64()] }
+
+@inline
+pub fn dz(d: i64) -> i64 { DZ[d.to_u64()] }
+
+@inline
+pub fn opposite(d: i64) -> i64 { (d + 2) % 4 }
+
+@derive(Copy, Eq)
+pub struct Tile {
+    x: i64
+    z: i64
+}
+
+@derive(Copy)
+pub struct Lamp {
+    x: i64
+    z: i64
+    lx: f64
+    lz: f64
+}
+
+pub struct Garden {
+    level: i64
+    size: i64
+    centre: i64
+    solid: Vec<u8>
+    open: Vec<Tile>
+    hedge: Vec<Tile>
+    drops: Vec<Tile>
+    flares: Vec<Tile>
+    lamps: Vec<Lamp>
+    spawn: Tile
+}
+
+@inline
+pub fn Garden.at(g: Garden, x: i64, z: i64) -> u64 { (z * g.size + x).to_u64() }
+
+@inline
+pub fn Garden.is_open(g: Garden, x: i64, z: i64) -> bool {
+    x >= 0 && z >= 0 && x < g.size && z < g.size && g.solid[(z * g.size + x).to_u64()] == 0
+}
+
+@derive(Copy)
+priv struct Plan {
+    nodes: i64
+    mid: i64
+    reach: i64
+}
+
+priv fn Plan.inside(p: Plan, i: i64, j: i64) -> bool {
+    i >= 0 && j >= 0 && i < p.nodes && j < p.nodes && !(i == p.mid && j == p.mid) &&
+        (i - p.mid).to_f64().abs() + (j - p.mid).to_f64().abs() <= p.reach.to_f64()
+}
+
+priv fn exits(g: Garden, i: i64, j: i64) -> i64 {
+    let n: i64 = 0
+    for d: i64 in 0..4 {
+        if g.is_open(i * 2 + 1 + dx(d), j * 2 + 1 + dz(d)) { n += 1 }
+    }
+    n
+}
+
+@derive(Copy)
+priv struct Step {
+    i: i64
+    j: i64
+    last: i64
+}
+
+priv fn carve(mut g: Garden, p: Plan, mut rnd: Rnd) {
+    let seen: Vec<u8> = Vec.filled((g.size * g.size).to_u64(), 0)
+    let stack: Vec<Step> = [Step { i: p.mid, j: p.nodes - 1, last: 0 }]
+    seen[g.at(p.mid, p.nodes - 1)] = 1
+    let first = g.at(p.mid * 2 + 1, p.nodes * 2 - 1)
+    g.solid[first] = 0
+    while stack.len() > 0 {
+        let s = stack[stack.len() - 1]
+        let ways: [i64; 4] = [0, 0, 0, 0]
+        let n: u64 = 0
+        let ahead = false
+        for d: i64 in 0..4 {
+            let a = s.i + dx(d)
+            let b = s.j + dz(d)
+            if p.inside(a, b) && seen[g.at(a, b)] == 0 {
+                ways[n] = d
+                n += 1
+                if d == s.last { ahead = true }
+            }
+        }
+        if n == 0 {
+            stack.truncate(stack.len() - 1)
+            continue
+        }
+        let d = if ahead && rnd.next() < 0.45 { s.last } else { ways[rnd.pick(n)] }
+        let wall = g.at(s.i * 2 + 1 + dx(d), s.j * 2 + 1 + dz(d))
+        let room = g.at((s.i + dx(d)) * 2 + 1, (s.j + dz(d)) * 2 + 1)
+        g.solid[wall] = 0
+        g.solid[room] = 0
+        seen[g.at(s.i + dx(d), s.j + dz(d))] = 1
+        stack.push(Step { i: s.i + dx(d), j: s.j + dz(d), last: d })
+    }
+}
+
+/// Opens every dead end so there is always a second way out.
+priv fn join_dead_ends(mut g: Garden, p: Plan, mut rnd: Rnd) {
+    for j: i64 in 0..p.nodes {
+        for i: i64 in 0..p.nodes {
+            if !p.inside(i, j) { continue }
+            let need = exits(g, i, j) < 2 || rnd.next() < 0.16
+            if !need { continue }
+            let best: i64 = -1
+            let fewest: i64 = 99
+            for d: i64 in 0..4 {
+                if !p.inside(i + dx(d), j + dz(d)) || g.is_open(i * 2 + 1 + dx(d), j * 2 + 1 + dz(d)) { continue }
+                let n = exits(g, i + dx(d), j + dz(d))
+                if n < fewest {
+                    fewest = n
+                    best = d
+                }
+            }
+            if best >= 0 {
+                let wall = g.at(i * 2 + 1 + dx(best), j * 2 + 1 + dz(best))
+                g.solid[wall] = 0
+            }
+        }
+    }
+}
+
+priv fn place_flares(mut g: Garden, mut rnd: Rnd) {
+    let turn = rnd.next() * 0.5 + 0.5
+    let c = g.centre.to_f64()
+    let size = g.size.to_f64()
+    for k: i64 in 0..4 {
+        let a = turn + k.to_f64() * PI / 2.0
+        let tx = c + a.cos() * size * 0.42
+        let tz = c + a.sin() * size * 0.42
+        let best = g.open[0]
+        let least: f64 = 1.0e300
+        for t in g.open {
+            if t.x % 2 == 0 || t.z % 2 == 0 || t == g.spawn || g.flares.contains(t) { continue }
+            let far = hypot(t.x.to_f64() - tx, t.z.to_f64() - tz)
+            if far < least {
+                least = far
+                best = t
+            }
+        }
+        g.flares.push(best)
+    }
+}
+
+/// Lamps lean out of the hedges, spread as far apart as they can be.
+priv fn place_lamps(mut g: Garden, count: u64, mut rnd: Rnd) {
+    let spots: Vec<Lamp> = []
+    for t in g.hedge {
+        for d: i64 in 0..4 {
+            if !g.is_open(t.x + dx(d), t.z + dz(d)) { continue }
+            spots.push(Lamp {
+                x: t.x, z: t.z,
+                lx: t.x.to_f64() + dx(d).to_f64() * 0.62,
+                lz: t.z.to_f64() + dz(d).to_f64() * 0.62,
+            })
+        }
+    }
+    let c = g.centre.to_f64()
+    g.lamps.push(spots[rnd.pick(spots.len())])
+    while g.lamps.len() < count {
+        let best = spots[0]
+        let far: f64 = -1.0
+        for s in spots {
+            let near = hypot(s.lx - c, s.lz - c) * 1.2
+            for l in g.lamps { near = low(near, hypot(l.lx - s.lx, l.lz - s.lz)) }
+            if near + rnd.next() * 0.6 > far {
+                far = near
+                best = s
+            }
+        }
+        g.lamps.push(best)
+    }
+}
+
+/// Every garden is grown from its level number.
+pub fn grow_garden(level: i64) -> Garden {
+    let rnd = Rnd.new((level * 7919 + 41).to_u32())
+    let nodes: i64 = if level < 3 { 9 } else { 11 }
+    let size = nodes * 2 + 1
+    let mid = (nodes - 1) / 2
+    let centre = nodes
+    let plan = Plan { nodes, mid, reach: mid * 2 - 2 + level % 2 }
+    let g = Garden {
+        level, size, centre,
+        solid: Vec.filled((size * size).to_u64(), 1),
+        open: [], hedge: [], drops: [], flares: [], lamps: [],
+        spawn: Tile { x: centre, z: size - 2 },
+    }
+    carve(mut g, plan, mut rnd)
+    join_dead_ends(mut g, plan, mut rnd)
+
+    // The well sits in a small open court.
+    for z: i64 in 0..3 {
+        for x: i64 in 0..3 {
+            if x == 1 && z == 1 { continue }
+            let i = g.at(centre + x - 1, centre + z - 1)
+            g.solid[i] = 0
+        }
+    }
+    for z: i64 in 0..size {
+        for x: i64 in 0..size {
+            if g.is_open(x, z) {
+                g.open.push(Tile { x, z })
+                continue
+            }
+            if x == centre && z == centre { continue }
+            let near = false
+            for b: i64 in 0..3 {
+                for a: i64 in 0..3 {
+                    if g.is_open(x + a - 1, z + b - 1) { near = true }
+                }
+            }
+            if near { g.hedge.push(Tile { x, z }) }
+        }
+    }
+    place_flares(mut g, mut rnd)
+    let drops: Vec<Tile> = []
+    for t in g.open {
+        let court = t.x >= centre - 1 && t.x <= centre + 1 && t.z >= centre - 1 && t.z <= centre + 1
+        if !court && !(t == g.spawn) && !g.flares.contains(t) { drops.push(t) }
+    }
+    g.drops = move drops
+    place_lamps(mut g, if nodes == 9 { 9 } else { 12 }, mut rnd)
+    g
+}
+
+/// Steps from every tile to the target tile.
+pub fn distances(g: Garden, tx: i64, tz: i64) -> Vec<i16> {
+    let dist: Vec<i16> = Vec.filled((g.size * g.size).to_u64(), -1)
+    let queue: Vec<Tile> = [Tile { x: tx, z: tz }]
+    dist[g.at(tx, tz)] = 0
+    let q: u64 = 0
+    while q < queue.len() {
+        let t = queue[q]
+        q += 1
+        let next = dist[g.at(t.x, t.z)] + 1
+        for d: i64 in 0..4 {
+            let x = t.x + dx(d)
+            let z = t.z + dz(d)
+            if !g.is_open(x, z) { continue }
+            let i = g.at(x, z)
+            if dist[i] < 0 {
+                dist[i] = next
+                queue.push(Tile { x, z })
+            }
+        }
+    }
+    dist
+}

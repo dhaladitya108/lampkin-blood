@@ -1,0 +1,22 @@
+{
+  "name": "lampkin-blood",
+  "version": "1.0.0",
+  "description": "Lampkin with its rules, light, textures and motion written in Blood.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "blood": "./build-blood.sh",
+    "test": "node --test test/*.test.js",
+    "speed": "node test/speed.mjs"
+  },
+  "dependencies": {
+    "@fontsource/young-serif": "^5.3.1",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.5"
+  }
+}

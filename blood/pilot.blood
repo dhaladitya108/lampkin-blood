@@ -1,0 +1,39 @@
+namespace lampkin
+
+/// Simple computer player, used by the tests and by ?demo in the address bar.
+pub fn pilot(mut game: Game) {
+    let h = game.hero
+    if h.moving && h.t >= 0.25 { return }
+    let fields: Vec<Vec<i16>> = []
+    let prey: Vec<Tile> = []
+    for f in game.foes {
+        if f.mode == .Roam { fields.push(distances(game.garden, f.x, f.z)) }
+        if f.mode == .Dazed && game.flare > 1.5 { prey.push(Tile { x: f.x, z: f.z }) }
+    }
+    let best: i64 = -1
+    let top: f64 = -1.0e300
+    for d: i64 in 0..4 {
+        if !game.can(h.x, h.z, d) { continue }
+        let x = h.x + dx(d)
+        let z = h.z + dz(d)
+        let dist = distances(game.garden, x, z)
+        let near: i16 = 99
+        for i in 0..game.items.len() {
+            if game.items[i] != 0 && dist[i] < near { near = dist[i] }
+        }
+        let value = -near.to_f64() + (if d == opposite(h.dir) { -0.6 } else { 0.0 })
+        if game.acorn is .Some(a) {
+            value += high(0.0, 24.0 - dist[game.garden.at(a.x, a.z)].to_f64()) * 1.6
+        }
+        for p in prey { value += high(0.0, 9.0 - dist[game.garden.at(p.x, p.z)].to_f64()) }
+        for i in 0..fields.len() {
+            let gap = fields[i][game.garden.at(x, z)].to_f64()
+            if gap < 6.0 { value -= (6.0 - gap) * (6.0 - gap) * 3.0 }
+        }
+        if value > top {
+            top = value
+            best = d
+        }
+    }
+    if best >= 0 { game.steer(best) }
+}

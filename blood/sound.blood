@@ -1,0 +1,81 @@
+namespace lampkin
+
+/// One note or puff of noise. The page only plays what is listed here.
+@derive(Copy)
+pub struct Note {
+    puff: f64 = 0.0
+    freq: f64
+    to: f64
+    at: f64 = 0.0
+    long: f64 = 0.2
+    loud: f64 = 0.1
+    triangle: f64 = 0.0
+    attack: f64 = 0.006
+}
+
+const SCALE: [f64; 5] = [0.0, 2.0, 5.0, 7.0, 9.0]
+const HOPS: [i64; 6] = [1, 1, -1, 2, -2, -1]
+
+priv fn pitch(n: i64) -> f64 {
+    let step = (n % 5 + 5) % 5
+    let octave = (n.to_f64() / 5.0).floor()
+    293.66 * std.f64.pow(2.0, (SCALE[step.to_u64()] + 12.0 * octave) / 12.0)
+}
+
+priv fn tone(mut out: Vec<Note>, freq: f64, at: f64, long: f64, loud: f64, triangle: f64) {
+    out.push(Note { freq, to: freq, at, long, loud, triangle })
+}
+
+priv fn puff(mut out: Vec<Note>, freq: f64, to: f64, long: f64, loud: f64) {
+    out.push(Note { puff: 1.0, freq, to, long, loud })
+}
+
+priv fn tune(mut out: Vec<Note>, notes: [i64], gap: f64, long: f64, loud: f64, triangle: f64) {
+    for i in 0..notes.len() { tone(mut out, pitch(notes[i]), i.to_f64() * gap, long, loud, triangle) }
+}
+
+pub fn play(mut out: Vec<Note>, e: Event, mut step: i64, mut rnd: Rnd) {
+    match e.kind {
+        .Drop => {
+            step = std.num.clamp(step + HOPS[rnd.pick(6)], 0, 9)
+            tone(mut out, pitch(step + 5), 0.0, 0.16, 0.07, 1.0)
+            tone(mut out, pitch(step + 10), 0.0, 0.07, 0.02, 0.0)
+        }
+        .Flare => {
+            puff(mut out, 300.0, 3800.0, 0.7, 0.5)
+            tune(mut out, [2, 3, 4, 5, 6], 0.05, 0.7, 0.07, 1.0)
+        }
+        .Catch => {
+            let n = std.num.min(8, e.points / 100)
+            puff(mut out, 2400.0, 500.0, 0.35, 0.35)
+            tune(mut out, [n + 5, n + 7, n + 10], 0.07, 0.4, 0.1, 0.0)
+        }
+        .Acorn => tune(mut out, [4, 9, 7, 12], 0.08, 0.5, 0.09, 1.0),
+        .Life => tune(mut out, [4, 9, 14], 0.12, 0.8, 0.09, 0.0),
+        .Lost => {
+            puff(mut out, 1800.0, 160.0, 1.1, 0.7)
+            out.push(Note { freq: 330.0, to: 82.0, long: 1.1, loud: 0.13, triangle: 1.0 })
+        }
+        .Ready => tune(mut out, [0, 3, 1, 5], 0.24, 0.8, 0.09, 1.0),
+        .Won => tune(mut out, [0, 2, 3, 6, 5, 8, 10], 0.13, 1.0, 0.09, 1.0),
+        .Over => tune(mut out, [5, 3, 2, -2], 0.38, 1.3, 0.09, 1.0),
+        _ => {}
+    }
+}
+
+/// Crickets. Returns how many milliseconds to wait for the next chirp.
+pub fn chirp(mut out: Vec<Note>, mut rnd: Rnd) -> f64 {
+    let f = 4100.0 + rnd.next() * 500.0
+    for k: i64 in 0..4 { tone(mut out, f, k.to_f64() * 0.055, 0.04, 0.006, 0.0) }
+    700.0 + rnd.next() * 2200.0
+}
+
+/// Now and then a slow soft chord. Returns how many milliseconds to wait for the next one.
+pub fn chord(mut out: Vec<Note>, mut rnd: Rnd) -> f64 {
+    let root = -5 + rnd.pick(4).to_i64()
+    for i: i64 in 0..3 {
+        let f = pitch(root + i * 2) / 2.0
+        out.push(Note { freq: f, to: f, at: i.to_f64() * 0.35, long: 6.0, loud: 0.022, triangle: 1.0, attack: 1.8 })
+    }
+    5500.0 + rnd.next() * 2500.0
+}

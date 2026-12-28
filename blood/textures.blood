@@ -1,0 +1,242 @@
+namespace lampkin
+
+/// Noise that wraps, so the texture can repeat without seams.
+priv struct Noise {
+    cells: i64
+    v: Vec<f32>
+}
+
+priv fn Noise.new(seed: u32, cells: i64) -> Noise {
+    let rnd = Rnd.new(seed)
+    let v: Vec<f32> = []
+    for _ in 0..(cells * cells).to_u64() { v.push(rnd.next().to_f32()) }
+    Noise { cells, v }
+}
+
+priv fn Noise.at(n: Noise, px: f64, py: f64) -> f64 {
+    let x = px * n.cells.to_f64()
+    let y = py * n.cells.to_f64()
+    let i = x.floor()
+    let j = y.floor()
+    let u = smooth(0.0, 1.0, x - i)
+    let w = smooth(0.0, 1.0, y - j)
+    let c = n.cells
+    let a = (i.to_i64() % c + c) % c
+    let b = (j.to_i64() % c + c) % c
+    let a2 = if a + 1 == c { 0 } else { a + 1 }
+    let b2 = if b + 1 == c { 0 } else { b + 1 }
+    let p = n.v[(b * c + a).to_u64()].to_f64()
+    let q = n.v[(b * c + a2).to_u64()].to_f64()
+    let r = n.v[(b2 * c + a).to_u64()].to_f64()
+    let s = n.v[(b2 * c + a2).to_u64()].to_f64()
+    mix(mix(p, q, u), mix(r, s, u), w)
+}
+
+priv struct Layers {
+    parts: Vec<Noise>
+    whole: f64
+}
+
+priv fn Layers.new(seed: u32, base: i64, octaves: i64) -> Layers {
+    let parts: Vec<Noise> = []
+    let left: f64 = 1.0
+    let cells = base
+    for k: i64 in 0..octaves {
+        parts.push(Noise.new(seed + k.to_u32() * 17, cells))
+        cells *= 2
+        left *= 0.5
+    }
+    Layers { parts, whole: 1.0 - left }
+}
+
+priv fn Layers.at(l: Layers, x: f64, y: f64) -> f64 {
+    let sum: f64 = 0.0
+    let part: f64 = 0.5
+    for i in 0..l.parts.len() {
+        sum += l.parts[i].at(x, y) * part
+        part *= 0.5
+    }
+    sum / l.whole
+}
+
+@derive(Copy)
+priv struct Ink {
+    h: f64
+    r: f64
+    g: f64
+    b: f64
+    rough: f64
+}
+
+@inline
+priv fn byte(v: f64) -> u8 { low(255.0, high(0.0, v * 255.0)).to_u8() }
+
+/// Paints every point, then turns height into a normal map. `out` holds colour, normal and rough maps in a row.
+priv fn surface(size: i64, bump: f64, mut out: [u8], paint: (f64, f64) -> Ink) {
+    let total = (size * size).to_u64()
+    let height: Vec<f32> = Vec.filled(total, 0.0)
+    let normal = total * 4
+    let rough = total * 8
+    let n = size.to_f64()
+    for y: i64 in 0..size {
+        for x: i64 in 0..size {
+            let i = (y * size + x).to_u64()
+            let p = paint(x.to_f64() / n, y.to_f64() / n)
+            height[i] = p.h.to_f32()
+            out[i * 4] = byte(p.r)
+            out[i * 4 + 1] = byte(p.g)
+            out[i * 4 + 2] = byte(p.b)
+            out[i * 4 + 3] = 255
+            out[rough + i * 4] = 0
+            out[rough + i * 4 + 1] = byte(p.rough)
+            out[rough + i * 4 + 2] = 0
+            out[rough + i * 4 + 3] = 255
+        }
+    }
+    for y: i64 in 0..size {
+        let up = (y + size - 1) % size * size
+        let down = (y + 1) % size * size
+        for x: i64 in 0..size {
+            let i = normal + (y * size + x).to_u64() * 4
+            let left = height[(y * size + (x + size - 1) % size).to_u64()].to_f64()
+            let right = height[(y * size + (x + 1) % size).to_u64()].to_f64()
+            let nx = (left - right) * bump
+            let ny = (height[(up + x).to_u64()].to_f64() - height[(down + x).to_u64()].to_f64()) * bump
+            let l = hypot3(nx, ny, 1.0)
+            out[i] = ((nx / l * 0.5 + 0.5) * 255.0).to_u8()
+            out[i + 1] = ((ny / l * 0.5 + 0.5) * 255.0).to_u8()
+            out[i + 2] = ((1.0 / l * 0.5 + 0.5) * 255.0).to_u8()
+            out[i + 3] = 255
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Slab {
+    x: f64
+    y: f64
+    tone: f64
+    hue: f64
+}
+
+pub fn flagstones(mut out: [u8]) {
+    let n: i64 = 11
+    let rnd = Rnd.new(77)
+    let pts: Vec<Slab> = []
+    for _ in 0..(n * n).to_u64() {
+        let x = rnd.next() * 0.72 + 0.14
+        let y = rnd.next() * 0.72 + 0.14
+        let tone = rnd.next()
+        pts.push(Slab { x, y, tone, hue: rnd.next() })
+    }
+    let coarse = Layers.new(5, 4, 5)
+    let fine = Layers.new(9, 32, 4)
+    let moss = Layers.new(21, 6, 4)
+    let damp = Layers.new(33, 3, 3)
+    surface(1024, 9.0, mut out, { u, v =>
+        let c = coarse.at(u, v)
+        let mossy = moss.at(u, v)
+        let px = (u + (c - 0.5) * 0.02) * n.to_f64()
+        let py = (v + (mossy - 0.5) * 0.02) * n.to_f64()
+        let ci = px.floor().to_i64()
+        let cj = py.floor().to_i64()
+        let d1: f64 = 9.0
+        let d2: f64 = 9.0
+        let id: u64 = 0
+        for q: i64 in 0..3 {
+            for p: i64 in 0..3 {
+                let i = ci + p - 1
+                let j = cj + q - 1
+                let k = ((j + n) % n * n + (i + n) % n).to_u64()
+                let d = hypot(i.to_f64() + pts[k].x - px, j.to_f64() + pts[k].y - py)
+                if d < d1 {
+                    d2 = d1
+                    d1 = d
+                    id = k
+                } else if d < d2 {
+                    d2 = d
+                }
+            }
+        }
+        let stone = smooth(0.03, 0.17, d2 - d1)
+        let tone = pts[id].tone
+        let hue = pts[id].hue
+        let f = fine.at(u, v)
+        let m = smooth(0.45, 0.72, mossy) * (1.0 - stone * 0.75)
+        let wet = smooth(0.5, 0.66, damp.at(u, v))
+        let shade = (0.27 + tone * 0.17 + (f - 0.5) * 0.24 + (c - 0.5) * 0.14) * mix(0.32, 1.0, stone) * mix(1.0, 0.66, wet)
+        Ink {
+            h: stone * 0.75 + f * 0.24 * stone + tone * 0.14 + m * f * 0.3,
+            r: mix(shade * (1.03 + hue * 0.08), 0.075 * (0.6 + f), m * 0.85),
+            g: mix(shade * 0.99, 0.115 * (0.6 + f), m * 0.85),
+            b: mix(shade * (0.95 - hue * 0.1), 0.035 * (0.6 + f), m * 0.85),
+            rough: mix(mix(0.92, 0.62 + f * 0.25, stone), 0.2 + f * 0.16, wet * (1.0 - m)),
+        }
+    })
+}
+
+/// Thousands of small overlapping leaves stamped into one repeating picture.
+pub fn foliage(mut out: [u8]) {
+    let size: i64 = 1024
+    let wide_all = size.to_f64()
+    let total = (size * size).to_u64()
+    let rnd = Rnd.new(19)
+    let tall: Vec<f32> = Vec.filled(total, 0.0)
+    let tone: Vec<f32> = Vec.filled(total * 3, 0.0)
+    let count: i64 = 5200
+    for n: i64 in 0..count {
+        let depth = n.to_f64() / count.to_f64()
+        let cx = (rnd.next() * wide_all).to_i64()
+        let cy = (rnd.next() * wide_all).to_i64()
+        let a = rnd.next() * 6.283
+        let long = 17.0 + rnd.next() * 15.0
+        let wide = long * (0.42 + rnd.next() * 0.16)
+        let cos = a.cos()
+        let sin = a.sin()
+        let light = (0.25 + depth * 0.75) * (0.7 + rnd.next() * 0.5)
+        let warm = if rnd.next() < 0.03 { 1.0 } else { 0.0 }
+        let yellow = rnd.next()
+        let reach = long.to_i64()
+        for y: i64 in 0..reach * 2 + 1 {
+            let oy = y - reach
+            for x: i64 in 0..reach * 2 + 1 {
+                let ox = x - reach
+                let u = (ox.to_f64() * cos + oy.to_f64() * sin) / long
+                let v = (oy.to_f64() * cos - ox.to_f64() * sin) / wide
+                let edge = v.abs() / high(0.001, (1.0 - u * u) * (1.0 - u * 0.35))
+                if edge > 1.0 || u.abs() >= 1.0 { continue }
+                let i = ((cy + oy + size) % size * size + (cx + ox + size) % size).to_u64()
+                let mid = v * 11.0
+                let side = (((u * 5.0 - v.abs() * 2.0) % 1.0 + 1.0) % 1.0 - 0.5) * 7.0
+                let vein = (-(mid * mid)).exp() + 0.4 * (-(side * side)).exp()
+                tall[i] = (depth * 1.1 + (1.0 - edge * edge) * 0.13 - vein * 0.035 + u * 0.07).to_f32()
+                let s = light * (0.86 + vein * 0.2) * (1.0 - edge.pow(6.0) * 0.3)
+                tone[i * 3] = (s * (0.13 + yellow * 0.08 + warm * 0.24)).to_f32()
+                tone[i * 3 + 1] = (s * (0.27 + yellow * 0.05 - warm * 0.05)).to_f32()
+                tone[i * 3 + 2] = (s * (0.09 - yellow * 0.03)).to_f32()
+            }
+        }
+    }
+    surface(size, 5.0, mut out, { u, v =>
+        let i = (round(v * wide_all) * size + round(u * wide_all)).to_u64()
+        let h = tall[i].to_f64()
+        Ink {
+            h,
+            r: tone[i * 3].to_f64(),
+            g: tone[i * 3 + 1].to_f64(),
+            b: tone[i * 3 + 2].to_f64(),
+            rough: 0.5 + (1.0 - low(1.0, h)) * 0.4,
+        }
+    })
+}
+
+pub fn carved_stone(mut out: [u8]) {
+    let a = Layers.new(41, 6, 6)
+    let b = Layers.new(47, 24, 3)
+    surface(512, 7.0, mut out, { u, v =>
+        let f = a.at(u, v)
+        let p = smooth(0.62, 0.7, b.at(u, v))
+        let s = 0.3 + f * 0.3 - p * 0.13
+        Ink { h: f - p * 0.35, r: s * 1.02, g: s, b: s * 0.93, rough: 0.72 + f * 0.25 }
+    })
+}

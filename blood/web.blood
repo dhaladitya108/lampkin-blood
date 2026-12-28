@@ -1,0 +1,297 @@
+/// The doors the web page knocks on. `h` is the handle from `lk_new`.
+namespace lampkin
+
+pub struct App {
+    stage: Stage
+    world: World
+}
+
+/// Puts the app back after an export borrowed it whole.
+priv fn give_back(h: u64, move a: App) { let _ = std.hot.try_box_put<App>(h, move a) }
+
+@export("lk_new")
+pub fn lk_new(seed: u32, demo: bool, calm: bool) -> u64 {
+    match std.hot.try_box_new(App { stage: Stage.new(seed, demo, calm), world: World {} }) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+@export("lk_free")
+pub fn lk_free(h: u64) -> bool { std.hot.try_box_drop<App>(h) }
+
+@export("lk_start")
+pub fn lk_start(h: u64) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.game.start() })
+}
+
+@export("lk_press")
+pub fn lk_press(h: u64, dir: i32) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.press(dir.to_i64()) })
+}
+
+@export("lk_pause")
+pub fn lk_pause(h: u64, on: bool) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.paused = on })
+}
+
+@export("lk_view")
+pub fn lk_view(h: u64, view: u32) {
+    let v = if view == 1 { View.Above } else if view == 2 { View.Eyes } else { View.Follow }
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.set_view(v) })
+}
+
+/// Call after a resize so the camera jumps instead of gliding.
+@export("lk_snap")
+pub fn lk_snap(h: u64) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.snap = true })
+}
+
+@export("lk_mood")
+pub fn lk_mood(h: u64, hero: f64, air: f64, night: bool) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.mood = Mood { hero, air, night } })
+}
+
+/// Runs one frame and fills in where everything is. Returns how many numbers it wrote.
+@export("lk_frame")
+pub fn lk_frame(h: u64, now: f64, width: f64, height: f64, mut pose: [f64]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<App>(h) else { return 0 }
+    a.stage.frame(now, width, height)
+    let n = std.slice.copy_from(mut pose, a.stage.pose)
+    give_back(h, move a)
+    n.to_u32()
+}
+
+/// Fills the lists that change every frame: seed matrices, spark places and colours, fireflies.
+@export("lk_swarm")
+pub fn lk_swarm(h: u64, mut seeds: [f32], mut sparks: [f32], mut flies: [f32]) {
+    let .Some(a) = std.hot.try_box_take<App>(h) else { return }
+    a.stage.seeds(mut seeds)
+    let n = SPARKS * 3
+    let _ = std.slice.copy_from(mut sparks[0..n], a.stage.spark_at)
+    let _ = std.slice.copy_from(mut sparks[n..n * 2], a.stage.spark_color)
+    a.stage.flies(mut flies)
+    give_back(h, move a)
+}
+
+/// Hands over what happened since the last call as (kind, x, z, points).
+@export("lk_news")
+pub fn lk_news(h: u64, mut out: [f64]) -> u32 {
+    std.hot.try_with_box_mut<App, u32>(h, { mut a =>
+        let n = std.num.min(a.stage.news.len(), out.len() / 4)
+        for i in 0..n {
+            let e = a.stage.news[i]
+            out[i * 4] = kind_number(e.kind)
+            out[i * 4 + 1] = e.x
+            out[i * 4 + 2] = e.z
+            out[i * 4 + 3] = e.points.to_f64()
+        }
+        a.stage.news.clear()
+        n.to_u32()
+    }) ?? 0
+}
+
+priv fn kind_number(k: Kind) -> f64 {
+    match k {
+        .Garden => 0.0, .Ready => 1.0, .Go => 2.0, .Over => 3.0, .FlareEnd => 4.0,
+        .AcornGone => 5.0, .Life => 6.0, .Acorn => 7.0, .Drop => 8.0, .Flare => 9.0,
+        .AcornShown => 10.0, .Won => 11.0, .Rise => 12.0, .Catch => 13.0, .Lost => 14.0,
+    }
+}
+
+/// Hands over the notes to play as eight numbers each.
+@export("lk_notes")
+pub fn lk_notes(h: u64, mut out: [f64]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<App>(h) else { return 0 }
+    let n = give_notes(mut a.stage.notes, mut out)
+    give_back(h, move a)
+    n
+}
+
+priv fn give_notes(mut notes: Vec<Note>, mut out: [f64]) -> u32 {
+    let n = std.num.min(notes.len(), out.len() / 8)
+    for i in 0..n {
+        let t = notes[i]
+        let k = i * 8
+        out[k] = t.puff
+        out[k + 1] = t.freq
+        out[k + 2] = t.to
+        out[k + 3] = t.at
+        out[k + 4] = t.long
+        out[k + 5] = t.loud
+        out[k + 6] = t.triangle
+        out[k + 7] = t.attack
+    }
+    notes.clear()
+    n.to_u32()
+}
+
+/// Night sounds: kind 0 is crickets, 1 is a chord. Returns the wait until the next one in milliseconds.
+@export("lk_night")
+pub fn lk_night(h: u64, kind: u32) -> f64 {
+    std.hot.try_with_box_mut<App, f64>(h, { mut a =>
+        if kind == 0 { chirp(mut a.stage.notes, mut a.stage.rnd) } else { chord(mut a.stage.notes, mut a.stage.rnd) }
+    }) ?? 1000.0
+}
+
+@export("lk_map")
+pub fn lk_map(h: u64, mut out: [f32]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<App>(h) else { return 0 }
+    let n = a.stage.map_dots(mut out)
+    give_back(h, move a)
+    n
+}
+
+/// Garden facts: level, size, centre and how many open tiles, seeds, flowers and lamps there are.
+@export("lk_garden")
+pub fn lk_garden(h: u64, mut out: [f64]) {
+    let _ = std.hot.try_with_box<App, ()>(h, { a =>
+        let g = a.stage.game.garden
+        out[0] = g.level.to_f64()
+        out[1] = g.size.to_f64()
+        out[2] = g.centre.to_f64()
+        out[3] = g.open.len().to_f64()
+        out[4] = g.drops.len().to_f64()
+        out[5] = g.flares.len().to_f64()
+        out[6] = g.lamps.len().to_f64()
+    })
+}
+
+/// Tile lists as (x, z): 0 open, 1 seeds, 2 flowers, 3 hedges. List 4 is lamps as (x, z, lamp x, lamp z).
+@export("lk_tiles")
+pub fn lk_tiles(h: u64, list: u32, mut out: [f64]) -> u32 {
+    std.hot.try_with_box<App, u32>(h, { a =>
+        let g = a.stage.game.garden
+        let n: u64 = 0
+        if list == 4 {
+            for l in g.lamps {
+                out[n] = l.x.to_f64()
+                out[n + 1] = l.z.to_f64()
+                out[n + 2] = l.lx
+                out[n + 3] = l.lz
+                n += 4
+            }
+        } else {
+            let tiles = if list == 0 { g.open.view_of() } else if list == 1 { g.drops.view_of() } else if list == 2 { g.flares.view_of() } else { g.hedge.view_of() }
+            for t in tiles {
+                out[n] = t.x.to_f64()
+                out[n + 1] = t.z.to_f64()
+                n += 2
+            }
+        }
+        n.to_u32()
+    }) ?? 0
+}
+
+/// Seeded random numbers for the few models the page puts together itself.
+@export("lk_random")
+pub fn lk_random(seed: u32, mut out: [f64]) {
+    let rnd = Rnd.new(seed)
+    for i in 0..out.len() { out[i] = rnd.next() }
+}
+
+/// Paints one stone or leaf texture: colour, normal and rough maps in a row.
+@export("lk_texture")
+pub fn lk_texture(which: u32, mut out: [u8]) {
+    if which == 0 { flagstones(mut out) } else if which == 1 { foliage(mut out) } else { carved_stone(mut out) }
+}
+
+@export("lk_light")
+pub fn lk_light(h: u64, mut out: [u16]) {
+    let .Some(a) = std.hot.try_box_take<App>(h) else { return }
+    bake_light(a.stage.game.garden, mut out)
+    give_back(h, move a)
+}
+
+/// Builds the shapes for this garden and fills in how long each list is.
+@export("lk_world")
+pub fn lk_world(h: u64, mut sizes: [u32]) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a =>
+        a.world = build_world(a.stage.game.garden)
+        for i in 0..15 { sizes[i] = if i == 5 { a.world.hedge_index.len().to_u32() } else { a.world.list(i).len().to_u32() } }
+    })
+}
+
+priv fn World.list(w: World, i: u64) -> view Vec<f32> from { w } {
+    match i {
+        0 => w.floor_at, 1 => w.floor_uv, 2 => w.hedge_at, 3 => w.hedge_normal,
+        4 => w.hedge_uv, 6 => w.leaf_place, 7 => w.leaf_color, 8 => w.petal_place,
+        9 => w.petal_color, 10 => w.crown_place, 11 => w.crown_color,
+        12 => w.blade_place, 13 => w.blade_color, _ => w.trunks,
+    }
+}
+
+@export("lk_shape")
+pub fn lk_shape(h: u64, i: u32, mut out: [f32]) {
+    let .Some(a) = std.hot.try_box_take<App>(h) else { return }
+    let _ = std.slice.copy_from(mut out, a.world.list(i.to_u64()).view_of())
+    give_back(h, move a)
+}
+
+@export("lk_hedge_index")
+pub fn lk_hedge_index(h: u64, mut out: [u32]) {
+    let .Some(a) = std.hot.try_box_take<App>(h) else { return }
+    let _ = std.slice.copy_from(mut out, a.world.hedge_index)
+    give_back(h, move a)
+}
+
+/// The shapes are big, so let them go once the page has copied them.
+@export("lk_world_done")
+pub fn lk_world_done(h: u64) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.world = World {} })
+}
+
+/// Runs only the rules, with or without the computer player. Used by the tests and the speed check.
+@export("lk_run")
+pub fn lk_run(h: u64, steps: u32, dt: f64, auto: bool) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a =>
+        for _ in 0..steps {
+            if auto && a.stage.game.state == .Play { pilot(mut a.stage.game) }
+            a.stage.game.update(dt)
+            a.stage.game.events.clear()
+        }
+    })
+}
+
+@export("lk_set")
+pub fn lk_set(h: u64, level: u32, lives: u32) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a =>
+        if level > 0 { a.stage.game.load(level.to_i64()) }
+        if lives > 0 { a.stage.game.lives = lives.to_i64() }
+        a.stage.game.events.clear()
+    })
+}
+
+/// Every number in the rules, so a test can compare them with the JavaScript game.
+@export("lk_peek")
+pub fn lk_peek(h: u64, mut out: [f64]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<App>(h) else { return 0 }
+    let g = a.stage.game
+    let v: Vec<f64> = [
+        match g.state { .Title => 0.0, .Ready => 1.0, .Play => 2.0, .Lost => 3.0, .Won => 4.0, .Over => 5.0 },
+        g.level.to_f64(), g.score.to_f64(), g.lives.to_f64(), g.left.to_f64(), g.timer, g.clock, g.flare, g.chain.to_f64(),
+        g.hero.x.to_f64(), g.hero.z.to_f64(), g.hero.dir.to_f64(), g.hero.t,
+    ]
+    match g.acorn {
+        .Some(n) => {
+            v.push(n.x.to_f64())
+            v.push(n.z.to_f64())
+            v.push(n.left)
+        }
+        .None => { for _ in 0..3 { v.push(-1.0) } }
+    }
+    for f in g.foes {
+        v.push(match f.mode { .Well => 0.0, .Roam => 1.0, .Dazed => 2.0, .Home => 3.0 })
+        v.push(f.x.to_f64())
+        v.push(f.z.to_f64())
+        v.push(f.dir.to_f64())
+        v.push(f.t)
+        v.push(f.wait)
+    }
+    let n = std.slice.copy_from(mut out, v)
+    give_back(h, move a)
+    n.to_u32()
+}
+
+@export("lk_root")
+pub fn root() -> u32 { 1 }
