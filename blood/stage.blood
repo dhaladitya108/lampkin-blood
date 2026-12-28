@@ -4,9 +4,8 @@ const SPARKS: u64 = 260
 const FLIES: i64 = 90
 const YAW: [f64; 4] = [3.141592653589793, 1.5707963267948966, 0.0, -1.5707963267948966]
 
-/// Order matters: the page sends these by number.
 @derive(Copy, Eq)
-pub enum View { Follow, Above, Eyes }
+pub enum View { Follow, Above }
 
 @derive(Copy)
 pub struct Actor {
@@ -35,7 +34,6 @@ pub struct Stage {
     mood: Mood = Mood {}
     last: f64 = 0.0
     snap: bool = true
-    yaw: f64 = 1.5707963267948966
     eye: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
     look: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
     flash: f64 = 0.0
@@ -78,18 +76,7 @@ priv fn turned(now: f64, to: f64, k: f64) -> f64 { near(now, now + (near(now, to
 
 pub fn Stage.set_view(mut s: Stage, v: View) {
     s.view = v
-    s.game.auto_bend = v == .Eyes
     s.snap = true
-}
-
-pub fn Stage.press(mut s: Stage, dir: i64) {
-    if s.view != .Eyes {
-        s.game.steer(dir)
-    } else if dir != 0 {
-        s.game.turn(dir)
-    } else {
-        s.game.steer(s.game.hero.dir)
-    }
 }
 
 fn Stage.burst(mut s: Stage, x: f64, y: f64, z: f64, count: u64, color: [f64; 3], force: f64) {
@@ -223,13 +210,12 @@ fn Stage.pose_hero(mut s: Stage, dt: f64, time: f64) {
 
     // The light it carries: height, strength, reach, colour, glow in the air.
     let flame = life * flicker
-    let inside = s.view == .Eyes && !title
-    s.put(if inside { 0.75 } else { 0.62 })
+    s.put(0.62)
     s.put(s.mood.hero * flame * (1.0 + flare * 1.7))
     s.put(7.5 + flare * 3.0)
     s.put(0.52 + flare * 0.02)
     s.put(0.2 + flare * 0.14)
-    s.put(if inside { 0.0 } else { flame * s.mood.air * (0.22 + flare * 1.6) })
+    s.put(flame * s.mood.air * (0.22 + flare * 1.6))
 }
 
 fn Stage.pose_foe(mut s: Stage, i: u64, dt: f64, clock: f64) {
@@ -332,11 +318,9 @@ fn Stage.fly_sparks(mut s: Stage, dt: f64) {
 fn Stage.move_camera(mut s: Stage, dt: f64, time: f64, w: f64, h: f64) {
     let hero = s.hero
     let title = s.game.state == .Title
-    let first = s.view == .Eyes && !title
     let tall = h > w
     let size = s.game.garden.size.to_f64()
     let dir = s.game.hero.dir
-    s.yaw = turned(s.yaw, YAW[dir.to_u64()], if s.snap { 1.0 } else { ease(11.0, dt) })
     let fov: f64 = 42.0
     let look = V3 { x: 0.0, y: 0.0, z: 0.3 }
     let eye = V3 { x: 0.0, y: 0.0, z: 0.0 }
@@ -345,27 +329,22 @@ fn Stage.move_camera(mut s: Stage, dt: f64, time: f64, w: f64, h: f64) {
         look = V3 { x: hero.x + (if tall { 0.0 } else { -0.75 }), y: if tall { 0.0 } else { 0.4 }, z: hero.z }
         eye = V3 { x: hero.x + a.sin() * 2.9, y: 1.75, z: hero.z + a.cos() * 2.9 }
         fov = if tall { 58.0 } else { 46.0 }
-    } else if first {
-        let bob = if s.game.hero.moving && !s.calm { (time * 13.0).sin() * 0.012 } else { 0.0 }
-        let (sin, cos) = s.yaw.sin_cos()
-        eye = V3 { x: hero.x - sin * 0.1, y: 0.6 + bob, z: hero.z - cos * 0.1 }
-        look = V3 { x: hero.x + sin * 2.0, y: 0.5 + bob, z: hero.z + cos * 2.0 }
-        fov = if tall { 88.0 } else { 74.0 }
     } else if s.view == .Above {
         let room = (21.0 * PI / 180.0).tan()
         let up = high(size * 0.53 / room, size * 0.53 / room / (w / h))
         eye = V3 { x: 0.0, y: up, z: up * 0.16 }
     } else {
         let back = if tall { 1.5 } else { 1.06 }
-        let limit = high(0.0, size / 2.0 - 3.6)
+        // Stop at the garden's edge, but a narrow screen sees less, so it must go further to keep the hero in view.
+        let wide = (21.0 * PI / 180.0).tan() * hypot(7.0, 4.0) * back * w / h
         look = V3 {
-            x: high(-limit, low(limit, hero.x + dx(dir).to_f64() * 0.55)),
+            x: keep(hero.x + dx(dir).to_f64() * 0.55, size / 2.0 - low(3.6, wide)),
             y: 0.1,
-            z: high(-limit, low(limit, hero.z + dz(dir).to_f64() * 0.55)),
+            z: keep(hero.z + dz(dir).to_f64() * 0.55, size / 2.0 - 3.6),
         }
         eye = V3 { x: look.x, y: 7.1 * back, z: look.z + 4.0 * back }
     }
-    let rate = if s.snap || first { 1.0 } else { ease(5.5, dt) }
+    let rate = if s.snap { 1.0 } else { ease(5.5, dt) }
     s.eye = toward(s.eye, eye, rate)
     s.look = toward(s.look, look, rate)
     s.snap = false
@@ -378,8 +357,9 @@ fn Stage.move_camera(mut s: Stage, dt: f64, time: f64, w: f64, h: f64) {
     s.put(l.y)
     s.put(l.z)
     s.put(fov)
-    s.put_bool(first)
 }
+
+priv fn keep(v: f64, limit: f64) -> f64 { high(-high(0.0, limit), low(high(0.0, limit), v)) }
 
 priv fn toward(a: V3, b: V3, t: f64) -> V3 {
     V3 { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t }

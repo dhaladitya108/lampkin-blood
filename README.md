@@ -21,7 +21,7 @@ Blood opens and starts faster. Once you are playing, it is a tie.
 
 ### Playing the whole game
 
-Both games ran locally on an Apple M5. Each number is the middle of 5 rounds, with a brand-new Chrome (no window, 1280 pixels wide) every round and the two games taking turns. The built-in computer player did the walking.
+Both games ran locally on an Apple M5. Each number is the middle of 5 rounds, with a brand-new Chrome (no window, 1280 pixels wide) every round and the two games taking turns. The built-in computer player did the walking. These were taken before both games got the same phone speed-up, so both are a bit faster now.
 
 | What | JavaScript | Blood | Better |
 | --- | --- | --- | --- |

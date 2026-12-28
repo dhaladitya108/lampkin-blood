@@ -57,7 +57,6 @@ pub struct Acorn {
 
 pub struct Game {
     state: State
-    auto_bend: bool = false
     level: i64 = 1
     score: i64 = 0
     lives: i64 = 0
@@ -134,7 +133,6 @@ pub fn Game.hero_speed(g: Game) -> f64 { low(5.2, 4.5 + g.level.to_f64() * 0.08)
 pub fn Game.foe_speed(g: Game) -> f64 { low(4.9, 3.55 + g.level.to_f64() * 0.17) }
 
 pub fn Game.steer(mut g: Game, dir: i64) { g.hero.want = dir }
-pub fn Game.turn(mut g: Game, quarter: i64) { g.hero.want = (g.hero.dir + quarter + 4) % 4 }
 
 @inline
 pub fn Game.can(g: Game, x: i64, z: i64, d: i64) -> bool { g.garden.is_open(x + dx(d), z + dz(d)) }
@@ -236,16 +234,8 @@ fn Game.move_hero(mut g: Game, dt: f64) {
         return
     }
     if g.can(h.x, h.z, h.dir) { return }
-    let right = (h.dir + 1) % 4
-    let back_left = (h.dir + 3) % 4
-    let can_right = g.can(h.x, h.z, right)
-    let can_left = g.can(h.x, h.z, back_left)
-    if g.auto_bend && can_right != can_left {
-        h.dir = if can_right { right } else { back_left }
-    } else {
-        h.t = 0.0
-        h.moving = false
-    }
+    h.t = 0.0
+    h.moving = false
     g.hero = h
 }
 

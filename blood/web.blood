@@ -27,7 +27,7 @@ pub fn lk_start(h: u64) {
 
 @export("lk_press")
 pub fn lk_press(h: u64, dir: i32) {
-    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.press(dir.to_i64()) })
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.game.steer(dir.to_i64()) })
 }
 
 @export("lk_pause")
@@ -36,8 +36,8 @@ pub fn lk_pause(h: u64, on: bool) {
 }
 
 @export("lk_view")
-pub fn lk_view(h: u64, view: u32) {
-    let v = if view == 1 { View.Above } else if view == 2 { View.Eyes } else { View.Follow }
+pub fn lk_view(h: u64, above: bool) {
+    let v = if above { View.Above } else { View.Follow }
     let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.set_view(v) })
 }
 
