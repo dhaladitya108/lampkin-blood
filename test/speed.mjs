@@ -16,14 +16,14 @@ if (who) {
     out[name] = { first: runs[0], warm: again ? middle(runs.slice(1)) : runs[0] }
   }
   if (who === 'js') {
-    const { growGarden } = await import(old('garden.js')), { Game } = await import(old('game.js')), { pilot } = await import(old('pilot.js'))
+    const { grow } = await import(old('journey.js')), { Game } = await import(old('game.js')), { pilot } = await import(old('pilot.js'))
     const { buildWorld } = await import(old('world.js')), { bakeLight } = await import(old('light.js')), tex = await import(old('textures.js'))
     time('textures', 1, () => { tex.flagstones(); tex.foliage(); tex.carvedStone() })
-    const g = growGarden(1)
+    const g = grow(1)
     time('light', 6, () => bakeLight(g))
     buildWorld(g)
     time('world', 6, () => buildWorld(g))
-    time('mazes', 6, () => { for (let l = 1; l <= 60; l++) growGarden(l) })
+    time('mazes', 6, () => { for (let l = 1; l <= 60; l++) grow(l) })
     time('rules', 3, () => {
       const game = new Game()
       game.start(); game.lives = 60
@@ -44,7 +44,7 @@ if (who) {
     time('world', 6, () => buildWorld(blood, garden))
     time('mazes', 6, () => { for (let k = 1; k <= 60; k++) e.lk_set(h, k, 0) })
     time('rules', 3, () => {
-      e.lk_start(h); e.lk_set(h, 0, 60)
+      e.lk_start(h, 1); e.lk_set(h, 0, 60)
       e.lk_run(h, STEPS, 1 / 60, 1)
       out.score = read(Float64Array, 64, (at, n) => e.lk_peek(h, at, n))[2]
     })

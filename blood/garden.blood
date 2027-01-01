@@ -47,16 +47,70 @@ pub fn Garden.is_open(g: Garden, x: i64, z: i64) -> bool {
     x >= 0 && z >= 0 && x < g.size && z < g.size && g.solid[(z * g.size + x).to_u64()] == 0
 }
 
-@derive(Copy)
 priv struct Plan {
     nodes: i64
     mid: i64
-    reach: i64
+    loops: f64
+    straight: f64
+    outline: Vec<u8>
 }
 
+@inline
 priv fn Plan.inside(p: Plan, i: i64, j: i64) -> bool {
-    i >= 0 && j >= 0 && i < p.nodes && j < p.nodes && !(i == p.mid && j == p.mid) &&
-        (i - p.mid).to_f64().abs() + (j - p.mid).to_f64().abs() <= p.reach.to_f64()
+    i >= 0 && j >= 0 && i < p.nodes && j < p.nodes && p.outline[(j * p.nodes + i).to_u64()] == 1
+}
+
+/// Keeps only the spots of a shape that join up with the gate and have two ways out.
+priv fn trim(l: Layout) -> Plan {
+    let nodes = l.nodes
+    let mid = (nodes - 1) / 2
+    let p = Plan { nodes, mid, loops: l.loops, straight: l.straight, outline: Vec.filled((nodes * nodes).to_u64(), 0) }
+    for j: i64 in 0..nodes {
+        for i: i64 in 0..nodes {
+            if i == mid && j == mid { continue }
+            let beside = i >= mid - 1 && i <= mid + 1
+            let must = (i == mid && j >= mid) || (beside && ((j >= mid - 1 && j <= mid + 1) || j >= nodes - 2))
+            if must || l.has((i - mid).to_f64() / mid.to_f64(), (j - mid).to_f64() / mid.to_f64()) {
+                p.outline[(j * nodes + i).to_u64()] = 1
+            }
+        }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for j: i64 in 0..nodes {
+            for i: i64 in 0..nodes {
+                if !p.inside(i, j) { continue }
+                let n: i64 = 0
+                for d: i64 in 0..4 {
+                    if p.inside(i + dx(d), j + dz(d)) { n += 1 }
+                }
+                if n < 2 {
+                    p.outline[(j * nodes + i).to_u64()] = 0
+                    changed = true
+                }
+            }
+        }
+    }
+    let joined: Vec<u8> = Vec.filled((nodes * nodes).to_u64(), 0)
+    let queue: Vec<Tile> = [Tile { x: mid, z: nodes - 1 }]
+    joined[((nodes - 1) * nodes + mid).to_u64()] = 1
+    let q: u64 = 0
+    while q < queue.len() {
+        let t = queue[q]
+        q += 1
+        for d: i64 in 0..4 {
+            let x = t.x + dx(d)
+            let z = t.z + dz(d)
+            if !p.inside(x, z) { continue }
+            let k = (z * nodes + x).to_u64()
+            if joined[k] == 1 { continue }
+            joined[k] = 1
+            queue.push(Tile { x, z })
+        }
+    }
+    p.outline = move joined
+    p
 }
 
 priv fn exits(g: Garden, i: i64, j: i64) -> i64 {
@@ -98,7 +152,7 @@ priv fn carve(mut g: Garden, p: Plan, mut rnd: Rnd) {
             stack.truncate(stack.len() - 1)
             continue
         }
-        let d = if ahead && rnd.next() < 0.45 { s.last } else { ways[rnd.pick(n)] }
+        let d = if ahead && rnd.next() < p.straight { s.last } else { ways[rnd.pick(n)] }
         let wall = g.at(s.i * 2 + 1 + dx(d), s.j * 2 + 1 + dz(d))
         let room = g.at((s.i + dx(d)) * 2 + 1, (s.j + dz(d)) * 2 + 1)
         g.solid[wall] = 0
@@ -113,7 +167,7 @@ priv fn join_dead_ends(mut g: Garden, p: Plan, mut rnd: Rnd) {
     for j: i64 in 0..p.nodes {
         for i: i64 in 0..p.nodes {
             if !p.inside(i, j) { continue }
-            let need = exits(g, i, j) < 2 || rnd.next() < 0.16
+            let need = exits(g, i, j) < 2 || rnd.next() < p.loops
             if !need { continue }
             let best: i64 = -1
             let fewest: i64 = 99
@@ -188,11 +242,10 @@ priv fn place_lamps(mut g: Garden, count: u64, mut rnd: Rnd) {
 /// Every garden is grown from its level number.
 pub fn grow_garden(level: i64) -> Garden {
     let rnd = Rnd.new((level * 7919 + 41).to_u32())
-    let nodes: i64 = if level < 3 { 9 } else { 11 }
+    let plan = trim(layout(level))
+    let nodes = plan.nodes
     let size = nodes * 2 + 1
-    let mid = (nodes - 1) / 2
     let centre = nodes
-    let plan = Plan { nodes, mid, reach: mid * 2 - 2 + level % 2 }
     let g = Garden {
         level, size, centre,
         solid: Vec.filled((size * size).to_u64(), 1),

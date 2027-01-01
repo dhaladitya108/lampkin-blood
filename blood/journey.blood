@@ -1,0 +1,69 @@
+/// The 100 gardens: ten walks of ten, each walk with its own set of shapes.
+namespace lampkin
+
+@derive(Copy, Eq)
+priv enum Shape { Diamond, Square, Round, Plus, Bell, Hourglass, Ring, Clover, Steps, Butterfly }
+
+@derive(Copy)
+pub struct Layout {
+    nodes: i64
+    shape: Shape
+    loops: f64
+    straight: f64
+}
+
+/// Says if spot (x, z) is part of the garden. Both run from -1 to 1, and z = 1 is the gate.
+pub fn Layout.has(l: Layout, x: f64, z: f64) -> bool {
+    let ax = x.abs()
+    let az = z.abs()
+    match l.shape {
+        .Diamond => ax + az <= 1.25,
+        .Square => true,
+        .Round => hypot(x, z) <= 1.08,
+        .Plus => ax <= 0.5 || az <= 0.5,
+        .Bell => ax <= 0.55 + 0.5 * z || hypot(x, z + 0.2) <= 0.72,
+        .Hourglass => ax <= 0.4 + 0.7 * az,
+        .Ring => hypot(x, z) <= 1.1 && (hypot(x, z) >= 0.62 || ax <= 0.2 || az <= 0.2),
+        .Clover => hypot(ax - 0.55, az - 0.55) <= 0.6 || ax <= 0.2 || az <= 0.2,
+        .Steps => ax <= 0.45 + 0.3 * round((z + 1.0) * 1.5).to_f64(),
+        .Butterfly => az <= 0.4 + 0.65 * ax || ax <= 0.2,
+    }
+}
+
+priv fn shape_of(level: i64) -> Shape {
+    let walk = (level - 1) / 10
+    let three: [Shape; 3] = match walk {
+        0 => [.Diamond, .Square, .Round],
+        1 => [.Clover, .Round, .Diamond],
+        2 => [.Round, .Ring, .Bell],
+        3 => [.Plus, .Square, .Hourglass],
+        4 => [.Bell, .Steps, .Clover],
+        5 => [.Ring, .Butterfly, .Round],
+        6 => [.Plus, .Hourglass, .Square],
+        7 => [.Butterfly, .Clover, .Steps],
+        8 => [.Square, .Ring, .Plus],
+        _ => {
+            let five: [Shape; 5] = [.Steps, .Butterfly, .Hourglass, .Ring, .Clover]
+            return five[((level - 1) % 5).to_u64()]
+        }
+    }
+    three[((level - 1) % 3).to_u64()]
+}
+
+/// Every fifth garden is a small breather. The rest grow slowly.
+priv fn breather(level: i64) -> bool { level % 5 == 0 && level % 10 != 0 }
+
+pub fn layout(level: i64) -> Layout {
+    Layout {
+        nodes: if level < 3 || breather(level) { 9 } else if level < 25 || level % 3 != 0 { 11 } else { 13 },
+        shape: shape_of(level),
+        // Garden 85 came out as one long winding path, so it gets a few more shortcuts.
+        loops: if level == 85 { 0.34 } else { 0.1 + (level * 7 % 5).to_f64() * 0.06 },
+        straight: 0.3 + (level * 3 % 4).to_f64() * 0.13,
+    }
+}
+
+/// How far along the climb a garden is, from 0 to nearly 1.
+pub fn climb(level: i64) -> f64 {
+    (1.0 - fade(-(level - 1).to_f64() / 28.0)) * (if breather(level) { 0.7 } else { 1.0 })
+}

@@ -10,7 +10,7 @@ const OVER = 5
 
 test('a careful player can clear gardens', () => {
   const h = e.lk_new(1, 0, 0)
-  e.lk_start(h); e.lk_set(h, 0, 60)
+  e.lk_start(h, 1); e.lk_set(h, 0, 60)
   for (let i = 0; i < 1500 && look(h).level < 5 && look(h).state !== OVER; i++) e.lk_run(h, 60, 1 / 60, 1)
   assert.ok(look(h).level >= 5)
   e.lk_free(h)
@@ -18,7 +18,7 @@ test('a careful player can clear gardens', () => {
 
 test('losing every life ends the game', () => {
   const h = e.lk_new(1, 0, 0)
-  e.lk_start(h)
+  e.lk_start(h, 1)
   e.lk_run(h, 60 * 300, 1 / 60, 0)
   assert.deepEqual([look(h).state, look(h).lives], [OVER, 0])
   e.lk_free(h)
@@ -26,7 +26,7 @@ test('losing every life ends the game', () => {
 
 test('every frame gives the page only real numbers', () => {
   const h = e.lk_new(1, 1, 0)
-  e.lk_start(h)
+  e.lk_start(h, 1)
   let size = 0
   for (let i = 1; i < 60 * 40; i++) {
     const pose = read(Float64Array, 160, (at, n) => { size = e.lk_frame(h, i * 1000 / 60, 1280, 720, at, n) }).subarray(0, size)

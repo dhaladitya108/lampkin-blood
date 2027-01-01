@@ -9,7 +9,7 @@ const { e, read } = await openBlood(readFileSync(new URL('../src/lampkin.wasm', 
 for (const [name, w, h] of [['phone', 390, 844], ['phone on its side', 844, 390], ['tablet', 820, 1180], ['desktop', 1280, 800]]) test(`hero stays in view on a ${name}`, () => {
   const game = e.lk_new(1, 0, 0), half = 9
   let worst = 0, reached = 0
-  e.lk_start(game); e.lk_set(game, 0, 60); e.lk_pause(game, 1)
+  e.lk_start(game, 1); e.lk_set(game, 0, 60); e.lk_pause(game, 1)
   for (let i = 0; i < 4000; i++) {
     e.lk_run(game, 3, 1 / 60, 1)
     e.lk_snap(game)

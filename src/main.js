@@ -7,6 +7,7 @@ import { chunk } from './chunks.js'
 import { acorn, foe, halo, lampkin, sunflower } from './cast.js'
 import { Lens } from './post.js'
 import { Sound } from './sound.js'
+import { clearGarden, closePicker, journey, loadJourney, openPicker, picking, starText } from './picker.js'
 import { openBlood } from './blood.js'
 import wasm from './lampkin.wasm?url'
 
@@ -23,7 +24,7 @@ const h = blood.h = e.lk_new(Math.random() * 2 ** 32, demo, calm)
 const random = blood.random = (seed, n) => { const v = read(Float64Array, n, (at, c) => e.lk_random(seed, at, c)); let i = 0; return () => v[i++] }
 const pose = keep(Float64Array, 160), news = keep(Float64Array, 256), notes = keep(Float64Array, 512), dots = keep(Float32Array, 2048)
 const SPARKS = 260, FLIES = 90
-const seedSpots = keep(Float32Array, 23 * 23 * 16), sparkSpots = keep(Float32Array, SPARKS * 6), flySpots = keep(Float32Array, FLIES * 6)
+const seedSpots = keep(Float32Array, 27 * 27 * 16), sparkSpots = keep(Float32Array, SPARKS * 6), flySpots = keep(Float32Array, FLIES * 6)
 // Both lists follow the order of the enums in game.blood.
 const STATES = ['title', 'ready', 'play', 'lost', 'won', 'over']
 const NEWS = ['garden', 'ready', 'go', 'over', 'flareEnd', 'acornGone', 'life', 'acorn', 'drop', 'flare', 'acornShown', 'won', 'rise', 'catch', 'lost']
@@ -257,7 +258,8 @@ function happened(name, x, z, points) {
   if (name === 'catch' || name === 'acorn') pop(x, z, points)
   if (name === 'ready') call(`Garden ${game.level}`)
   if (name === 'go') call('')
-  if (name === 'won') call('Garden cleared')
+  // For a cleared garden, `points` is how many lives it took.
+  if (name === 'won') call(`Garden cleared\n${starText(clearGarden(game.level, points))}`)
   if (name === 'over') { ended = performance.now(); panel('Lights out', `You scored ${game.score} and reached garden ${game.level}.`, 'Light it again'); $('pause').hidden = true }
 }
 
@@ -303,15 +305,23 @@ function go() {
   if (paused) { pause(false); return }
   if (game.state !== 'title' && game.state !== 'over') return
   if (performance.now() - ended < 500) return
+  begin(game.level)
+}
+function begin(level) {
+  sound.wake()
+  ended = 0; paused = false
+  e.lk_pause(h, false)
+  $('pause').textContent = 'Pause'
   panel()
   $('hud').hidden = $('pause').hidden = false
-  e.lk_start(h)
+  e.lk_start(h, level)
   game.state = 'ready'
 }
 const press = dir => e.lk_press(h, dir)
 const KEYS = { ArrowUp: 0, KeyW: 0, ArrowRight: 1, KeyD: 1, ArrowDown: 2, KeyS: 2, ArrowLeft: 3, KeyA: 3 }
 addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return
+  if (picking()) { if (e.code === 'Escape') closePicker(); return }
   if (e.code in KEYS) { e.preventDefault(); if (!e.repeat && !paused) press(KEYS[e.code]) }
   if (e.repeat) return
   if (e.code === 'KeyC') nextView()
@@ -323,6 +333,8 @@ addEventListener('keydown', e => {
 const mute = () => { $('sound').textContent = sound.toggle() ? 'Sound off' : 'Sound on' }
 const tool = (id, f) => { $(id).onclick = () => { f(); $(id).blur() } }
 $('go').onclick = go
+$('pick').onclick = () => openPicker(begin)
+$('shut').onclick = closePicker
 tool('camera', nextView)
 tool('light', () => setMood(mood === 'night' ? 'evening' : 'night'))
 tool('sound', mute)
@@ -421,6 +433,10 @@ function frame(now) {
 
 $('sound').textContent = sound.muted ? 'Sound off' : 'Sound on'
 if (!demo) $('go').focus({ preventScroll: true })
+loadJourney()
+game.level = journey.open
+e.lk_set(h, game.level, 0)
+if (journey.open > 1) $('go').textContent = `Play garden ${journey.open}`
 plant()
 setView(view)
 resize()

@@ -35,6 +35,25 @@ pub fn hypot3(a: f64, b: f64, c: f64) -> f64 {
 @inline
 pub fn hypot(a: f64, b: f64) -> f64 { hypot3(a, b, 0.0) }
 
+/// Same steps as Math.exp in V8, so speeds match the JavaScript game to the last digit. Only for x <= 0.
+pub fn fade(x: f64) -> f64 {
+    let hi = x
+    let lo: f64 = 0.0
+    let k: i64 = 0
+    if x < -0.34657359027997264 {
+        k = (0.5 - 1.4426950408889634 * x).floor().to_i64()
+        hi = x + k.to_f64() * 0.6931471803691238
+        lo = -k.to_f64() * 1.9082149292705877e-10
+    }
+    let r = hi - lo
+    let t = r * r
+    let c = r - t * (0.16666666666666602 + t * (-0.0027777777777015593 + t * (0.00006613756321437934 + t * (-0.0000016533902205465252 + t * 4.1381367970572385e-8))))
+    if k == 0 { return 1.0 - ((r * c) / (c - 2.0) - r) }
+    let y = 1.0 - ((lo - (r * c) / (2.0 - c)) - hi)
+    for _ in 0..k { y *= 0.5 }
+    y
+}
+
 @inline
 pub fn low(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
 

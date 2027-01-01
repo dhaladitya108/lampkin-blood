@@ -21,7 +21,7 @@ Blood opens and starts faster. Once you are playing, it is a tie.
 
 ### Playing the whole game
 
-Both games ran locally on an Apple M5. Each number is the middle of 5 rounds, with a brand-new Chrome (no window, 1280 pixels wide) every round and the two games taking turns. The built-in computer player did the walking. These were taken before both games got the same phone speed-up, so both are a bit faster now.
+Both games ran locally on an Apple M5. Each number is the middle of 5 rounds, with a brand-new Chrome (no window, 1280 pixels wide) every round and the two games taking turns. The built-in computer player did the walking. These were taken before both games got the phone speed-up and the 100 gardens.
 
 | What | JavaScript | Blood | Better |
 | --- | --- | --- | --- |
@@ -40,16 +40,16 @@ These have no picture. They come from `npm run speed`, and show the first run of
 
 | Job | JavaScript | Blood |
 | --- | --- | --- |
-| Paint the 3 textures | 750 ms | 423 ms |
-| Work out the lamp light | 54 ms | 25 ms |
-| Grow 60 mazes | 55 ms | 5.9 ms |
-| Play 12 minutes of rules | 347 ms | 193 ms |
+| Paint the 3 textures | 847 ms | 479 ms |
+| Work out the lamp light | 52 ms | 28 ms |
+| Grow 60 mazes | 57 ms | 7.4 ms |
+| Play 12 minutes of rules | 367 ms | 191 ms |
 
 ## What is where
 
 | Place | What it does |
 | --- | --- |
-| `blood/` | Mazes, rules, chasers, computer player, lamp light, textures, world shapes, camera, movement, sparks and which notes to play |
+| `blood/` | The 100 gardens, mazes, rules, chasers, computer player, lamp light, textures, world shapes, camera, movement, sparks and which notes to play |
 | `src/` | JavaScript that draws with Three.js, plays the notes and handles buttons and keys |
 | `src/lampkin.wasm` | The Blood code, built for the browser |
 

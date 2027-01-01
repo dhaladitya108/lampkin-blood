@@ -21,8 +21,8 @@ pub fn lk_new(seed: u32, demo: bool, calm: bool) -> u64 {
 pub fn lk_free(h: u64) -> bool { std.hot.try_box_drop<App>(h) }
 
 @export("lk_start")
-pub fn lk_start(h: u64) {
-    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.game.start() })
+pub fn lk_start(h: u64, level: u32) {
+    let _ = std.hot.try_with_box_mut<App, ()>(h, { mut a => a.stage.game.start(level.to_i64()) })
 }
 
 @export("lk_press")
